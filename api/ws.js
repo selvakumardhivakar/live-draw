@@ -16,7 +16,7 @@ const server = http.createServer((req, res) => {
   res.writeHead(426);
   res.end('WebSocket endpoint');
 });
-const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 * 1024 });
+const wss = new WebSocketServer({ server, maxPayload: 8 * 1024 * 1024 });
 
 const send = (ws, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
 const logError = (e) => console.error('Server error:', e?.message || e);

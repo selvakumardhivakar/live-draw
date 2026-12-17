@@ -160,6 +160,9 @@
       const pad = (i.width || 1) / 2 + 2;
       return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
     }
+    if (i.type === 'image' && [i.x, i.y, i.w, i.h].every(Number.isFinite) && i.w > 0 && i.h > 0) {
+      return { minX: i.x, minY: i.y, maxX: i.x + i.w, maxY: i.y + i.h };
+    }
     if (i.type === 'text') {
       const size = i.size || 24;
       measureCtx.font = fontOf(i);
@@ -230,6 +233,22 @@
   }
 
   /* ---------- rendering ---------- */
+  const imageCache = new Map();
+  function imageFor(i) {
+    if (!i || !i.src) return null;
+    const k = i.id || i.src;
+    let img = imageCache.get(k);
+    if (!img) {
+      img = new Image();
+      img.decoding = 'async';
+      img.onload = () => render();
+      img.onerror = () => {};
+      img.src = i.src;
+      imageCache.set(k, img);
+    }
+    return img.complete && img.naturalWidth ? img : null;
+  }
+
   let queued = false, dpr = 1, bgKey = '';
   function render() {
     if (!queued) { queued = true; requestAnimationFrame(paint); }
@@ -281,6 +300,12 @@
     g.lineCap = g.lineJoin = 'round';
     g.strokeStyle = g.fillStyle = i.color || '#111827';
     g.lineWidth = Math.max(0.5, i.width || 1);
+    if (i.type === 'image') {
+      const img = imageFor(i);
+      if (img) g.drawImage(img, i.x, i.y, i.w, i.h);
+      g.restore();
+      return;
+    }
     if (i.type === 'marker') g.globalAlpha = 0.35;
     if (i.type === 'eraser') g.globalCompositeOperation = 'destination-out';
     if (Array.isArray(i.pts) && i.pts.length >= 2) {
@@ -673,6 +698,79 @@
   $('helpBtn').onclick = () => { closePopovers(); showHelp(); };
   $('followBtn').onclick = followTeacher;
 
+  /* ---------- image uploads ---------- */
+  function openImagePicker() {
+    closePopovers();
+    if (isViewer) return;
+    finishText();
+    $('imageInput').value = '';
+    $('imageInput').click();
+  }
+  $('imageBtn').onclick = openImagePicker;
+  $('addImage').onclick = openImagePicker;
+
+  function loadImageFromFile(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read image')); };
+      img.src = url;
+    });
+  }
+  async function prepareImage(file) {
+    const img = await loadImageFromFile(file);
+    const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+    if (!nw || !nh) throw new Error('Invalid image');
+    let maxSide = 1600, quality = 0.86, last = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const k = Math.min(1, maxSide / Math.max(nw, nh));
+      const cw = Math.max(1, Math.round(nw * k)), ch = Math.max(1, Math.round(nh * k));
+      const c = document.createElement('canvas');
+      c.width = cw; c.height = ch;
+      const g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(img, 0, 0, cw, ch);
+      let src;
+      try { src = c.toDataURL('image/webp', quality); } catch (e) { src = ''; }
+      if (!src || !src.startsWith('data:image/webp')) src = c.toDataURL('image/png');
+      last = { src, w: cw, h: ch };
+      if (src.length <= 1600000) return last;
+      quality = Math.max(0.55, quality - 0.12);
+      maxSide = Math.round(maxSide * 0.8);
+    }
+    return last;
+  }
+  async function addImageFiles(fileList) {
+    if (isViewer) return;
+    const files = [...fileList].filter((f) => f && /^image\//.test(f.type));
+    if (!files.length) { toast('Choose an image file', true); return; }
+    finishText();
+    let added = 0;
+    for (const file of files) {
+      try {
+        const data = await prepareImage(file);
+        if (!data || !data.src) continue;
+        const area = visibleRect(), W = W_(), H = H_();
+        const vw = area.cw / cam.s, vh = area.ch / cam.s;
+        const k = Math.min((vw * 0.72) / data.w, (vh * 0.68) / data.h, 1);
+        const w = Math.max(1, Math.round(data.w * k)), h = Math.max(1, Math.round(data.h * k));
+        const off = (added % 5) * 26;
+        const cx = cam.x + (area.cx - W / 2) / cam.s + off;
+        const cy = cam.y + (area.cy - H / 2) / cam.s + off;
+        commit({ id: uid(), type: 'image', x: cx - w / 2, y: cy - h / 2, w, h, src: data.src });
+        added++;
+      } catch (e) {}
+    }
+    if (added) toast(added === 1 ? 'Image added to the board' : added + ' images added to the board');
+    else toast('Could not add that image', true);
+  }
+  $('imageInput').addEventListener('change', (e) => {
+    const files = e.target.files ? [...e.target.files] : [];
+    e.target.value = '';
+    if (files.length) addImageFiles(files);
+  });
+
   function exportPNG() {
     finishText();
     const b = bounds();
@@ -731,6 +829,7 @@
       '<div class="help-row"><span>Pen · Marker · Eraser</span><kbd>P · H · E</kbd></div>' +
       '<div class="help-row"><span>Text note</span><kbd>T</kbd></div>' +
       '<div class="help-row"><span>Line · Arrow · Rect · Oval</span><kbd>L · A · R · O</kbd></div>' +
+      '<div class="help-row"><span>Add image from device</span><kbd>I</kbd></div>' +
       '<div class="help-row"><span>Move tool</span><kbd>V</kbd></div>' +
       '<div class="help-row"><span>Undo / Redo</span><kbd>⌘/Ctrl + Z</kbd></div>' +
       '</div><div class="dlg-actions"><button class="btn primary" type="button" data-close>Got it</button></div>'
@@ -804,6 +903,7 @@
     if (k === '-' || k === '_') { e.preventDefault(); zoomBy(0.8); return; }
     if (isViewer) return;
     if (SHORT_TOOL[k]) { e.preventDefault(); setTool(SHORT_TOOL[k]); return; }
+    if (k === 'i') { e.preventDefault(); openImagePicker(); return; }
     if (k === 'm') { e.preventDefault(); $('mono').click(); }
   });
 
