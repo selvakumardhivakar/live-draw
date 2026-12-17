@@ -4,8 +4,17 @@ A real-time, endless whiteboard. Open the link on your phone, enter teacher mode
 student who opens the same link sees your writing and follows your view live.
 
 ## What's new
-- **Infinite whiteboard** — pan and zoom forever; there are no pages or edges. A subtle dot
-  grid moves with the board so you always know where you are.
+- **Infinite whiteboard** — pan and zoom forever; there are no edges. A subtle dot grid moves
+  with the board so you always know where you are.
+- **Multiple sheets** — open the **Sheets** chip (top-left) to add, switch, clear or delete
+  sheets. Each sheet is its own endless canvas and students automatically follow the sheet
+  the teacher has open.
+- **Super eraser** — alongside the normal eraser, the **Super** tool wipes away a large area
+  wherever you touch or drag, perfect for clearing space quickly on a phone.
+- **Laser pointer** — use the **Laser** tool to point at anything on the board; students see
+  a glowing live pointer trail that fades away and is never saved to the sheet.
+- **Sheet tools** — duplicate a sheet, rename it, and switch sheets without losing each
+  sheet's own undo/redo history.
 - **Redesigned icons & mobile controls** — crisp SVG icons, a thumb-friendly bottom tool dock,
   colour swatches, a thickness slider, shape picker, and an overflow menu.
 - **Made for phone → big screen** — students automatically follow the teacher's camera and see
@@ -15,7 +24,7 @@ student who opens the same link sees your writing and follows your view live.
 - **Fullscreen** — use the fullscreen button (or `F`). On browsers without page fullscreen
   (iPhone Safari), it switches to Focus mode, which hides the top bar. Add the page to your
   Home Screen for a true fullscreen app experience on iPhone/Android.
-- **Undo / redo** for every change, including Clear board, plus PNG export of the whole board.
+- **Undo / redo** for every change, including clear sheet, plus PNG export of the current sheet.
 
 ## Teaching from your phone
 1. Open the site on your phone and tap **Teach** (lock icon). Enter your teacher password.
@@ -30,6 +39,10 @@ student who opens the same link sees your writing and follows your view live.
 | Action | Touch / mouse | Key |
 | --- | --- | --- |
 | Draw / write | 1 finger or left mouse drag | `P` pen · `H` highlighter · `E` eraser · `T` text |
+| Super eraser | drag over an area to wipe it | `X` |
+| Laser pointer | drag to point at something live | `S` |
+| Add image | Image button in the dock or More menu | `I` |
+| Change sheet | Sheets chip (top-left) | `[` previous · `]` next |
 | Shapes | open the shape button in the dock | `L` line · `A` arrow · `R` rectangle · `O` ellipse |
 | Move around | 2 fingers, or Move tool | `V` (Move tool), wheel to pan |
 | Zoom | pinch, or Ctrl/⌘ + wheel | `+` / `−` |
@@ -57,8 +70,8 @@ position are stored in Redis for 7 days and refreshed whenever the board changes
 - WebSockets require Fluid compute (the default for projects created after April 2025).
 - Vercel closes each connection when a function reaches its time limit. The page reconnects
   automatically; if you are teaching, it re-authenticates and restores unsynced local changes.
-- Boards saved by the old paginated version are converted automatically: all pages are placed
-  side by side on the infinite board.
+- Boards saved by older versions are converted automatically: a single-board save becomes
+  Sheet 1, and each page of an old paginated board becomes its own sheet.
 - `TEACHER_KEY` is checked on the server; students can only watch.
 
 ## Run locally

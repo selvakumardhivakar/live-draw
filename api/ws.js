@@ -8,9 +8,9 @@ const KEY = process.env.TEACHER_KEY || (ON_VERCEL ? '' : 'teach123');
 const REDIS_URL = process.env.REDIS_URL || process.env.KV_URL;
 const INSTANCE = randomUUID();
 const BOARD = 'notepad:board', CHANNEL = 'notepad:events', WATCHERS = 'notepad:watchers';
-const STORE_VERSION = 2;
-const SAVE_TYPES = new Set(['init', 'add', 'items', 'view']);
-const ALLOWED = new Set(['init', 'add', 'items', 'draft', 'pts', 'view', 'leave']);
+const STORE_VERSION = 3;
+const SAVE_TYPES = new Set(['init', 'add', 'items', 'view', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
+const ALLOWED = new Set(['init', 'add', 'items', 'draft', 'pts', 'view', 'leave', 'laser', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
 
 const server = http.createServer((req, res) => {
   res.writeHead(426);
@@ -21,7 +21,8 @@ const wss = new WebSocketServer({ server, maxPayload: 8 * 1024 * 1024 });
 const send = (ws, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
 const logError = (e) => console.error('Server error:', e?.message || e);
 
-/* ---------- board shape: { items, view, rev } (view is the camera centre + zoom) ---------- */
+/* ---------- board shape: { sheets: [{ id, name, items, view }], cur, rev } ----------
+   Every sheet is its own infinite canvas with its own items and remembered camera view. */
 const cleanView = (v) => {
   if (!v || typeof v !== 'object') return null;
   const x = Number(v.x), y = Number(v.y), s = Number(v.s);
@@ -39,41 +40,80 @@ const cleanView = (v) => {
   return out;
 };
 
-function shiftItem(item, dx) {
-  if (!item || typeof item !== 'object') return null;
-  const it = JSON.parse(JSON.stringify(item));
-  if (Array.isArray(it.pts)) it.pts = it.pts.map((n, k) => (k % 2 === 0 ? n + dx : n));
-  for (const k of ['x', 'x1', 'x2']) if (typeof it[k] === 'number') it[k] += dx;
-  return it;
-}
+const cleanItems = (list) => (Array.isArray(list) ? list.filter((it) => it && typeof it === 'object' && !Array.isArray(it)) : []);
+const cleanName = (name, fallback) => {
+  const s = typeof name === 'string' ? name.trim().slice(0, 60) : '';
+  return s || fallback;
+};
+const newSheet = (name, id, view) => ({
+  id: typeof id === 'string' && id ? id.slice(0, 80) : randomUUID(),
+  name: cleanName(name, 'Sheet 1'),
+  items: [],
+  view: cleanView(view),
+});
+const cleanSheet = (raw, n) => {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id.slice(0, 80) : randomUUID(),
+    name: cleanName(raw.name, 'Sheet ' + n),
+    items: cleanItems(raw.items),
+    view: cleanView(raw.view),
+  };
+};
+const dedupeIds = (sheets) => {
+  const seen = new Set();
+  for (const s of sheets) {
+    while (seen.has(s.id)) s.id = randomUUID();
+    seen.add(s.id);
+  }
+};
 
-/* Boards saved by the old paginated version are flattened into one infinite board. */
+/* Older boards (single { items, view, rev } or paginated { pages }) are upgraded in place. */
 function normalize(raw) {
   if (!raw || typeof raw !== 'object') return null;
+  const rev = Number.isFinite(Number(raw.rev)) ? Math.max(0, Math.floor(Number(raw.rev))) : 0;
+  if (Array.isArray(raw.sheets)) {
+    const sheets = raw.sheets.map(cleanSheet).filter(Boolean);
+    if (!sheets.length) sheets.push(newSheet('Sheet 1'));
+    dedupeIds(sheets);
+    const cur = sheets.some((s) => s.id === raw.cur) ? raw.cur : sheets[0].id;
+    return { sheets, cur, rev };
+  }
   if (Array.isArray(raw.items)) {
-    return {
-      items: raw.items,
-      view: cleanView(raw.view),
-      rev: Number.isFinite(raw.rev) ? Math.floor(raw.rev) : 0,
-    };
+    const sheet = { id: 'sheet-1', name: 'Sheet 1', items: cleanItems(raw.items), view: cleanView(raw.view) };
+    return { sheets: [sheet], cur: sheet.id, rev };
   }
   if (Array.isArray(raw.pages)) {
-    const items = [];
-    let dx = 0;
+    const sheets = [];
     for (const pg of raw.pages) {
       if (!pg || !Array.isArray(pg.items)) continue;
-      for (const item of pg.items) {
-        const moved = shiftItem(item, dx);
-        if (moved) items.push(moved);
-      }
-      dx += (Number(pg.w) || 1000) + 80;
+      sheets.push({
+        id: 'sheet-' + (sheets.length + 1),
+        name: cleanName(pg.name, 'Sheet ' + (sheets.length + 1)),
+        items: cleanItems(pg.items),
+        view: cleanView(pg.view),
+      });
     }
-    return { items, view: null, rev: 1 };
+    if (!sheets.length) sheets.push(newSheet('Sheet 1'));
+    return { sheets, cur: sheets[0].id, rev: rev || 1 };
   }
   return null;
 }
 
-const storedBoard = (b) => ({ v: STORE_VERSION, items: b.items || [], view: b.view || null, rev: b.rev || 0 });
+const storedBoard = (b) => ({
+  v: STORE_VERSION,
+  sheets: (b.sheets || []).map((s) => ({ id: s.id, name: s.name, items: s.items || [], view: s.view || null })),
+  cur: b.cur,
+  rev: b.rev || 0,
+});
+const activeSheet = (b) => {
+  if (!b || !Array.isArray(b.sheets) || !b.sheets.length) return null;
+  return b.sheets.find((s) => s.id === b.cur) || b.sheets[0];
+};
+const publicSheets = (b) => (b.sheets || []).map((s) => ({ id: s.id, name: s.name, items: s.items || [], view: s.view || null }));
+const nextRev = (sent, cur) => (Number.isFinite(Number(sent))
+  ? Math.max(Math.floor(Number(sent)), (cur || 0) + 1)
+  : (cur || 0) + 1);
 
 /* ---------- Redis (or memory when running locally without Redis) ---------- */
 let memory = null, pub = null, sub = null, ready = Promise.resolve();
@@ -120,43 +160,131 @@ function deliver({ msg, takeover }) {
 
 function apply(board, m) {
   if (m.t === 'init') {
+    let sheets = Array.isArray(m.sheets) ? m.sheets.map(cleanSheet).filter(Boolean) : [];
+    if (!sheets.length) {
+      sheets = [{ id: 'sheet-1', name: 'Sheet 1', items: cleanItems(m.items), view: cleanView(m.view) }];
+    }
+    dedupeIds(sheets);
+    let cur = sheets.some((s) => s.id === m.cur) ? m.cur : sheets[0].id;
+    const active = sheets.find((s) => s.id === cur);
+    const initView = cleanView(m.view);
+    if (initView) active.view = initView;
     return {
-      items: Array.isArray(m.items) ? m.items : [],
-      view: cleanView(m.view) || board?.view || null,
-      rev: Number.isFinite(m.rev) ? Math.max(0, Math.floor(m.rev)) : (board?.rev || 0),
+      sheets,
+      cur,
+      rev: Number.isFinite(Number(m.rev)) ? Math.max(0, Math.floor(Number(m.rev))) : 0,
       draft: null,
     };
   }
-  const b = board || { items: [], view: null, rev: 0, draft: null };
+  if (m.t === 'laser') return board || { sheets: [newSheet('Sheet 1')], cur: null, rev: 0, draft: null };
+
+  const b = board && Array.isArray(board.sheets) && board.sheets.length
+    ? board
+    : { sheets: [newSheet('Sheet 1')], cur: null, rev: 0, draft: null };
+  if (!b.sheets.some((s) => s.id === b.cur)) b.cur = b.sheets[0].id;
+  if (!('draft' in b)) b.draft = null;
+  const active = activeSheet(b);
+
   if (m.t === 'add') {
-    if (!m.item || typeof m.item !== 'object') return b;
-    b.items.push(m.item);
-    b.draft = null;
-    b.rev = Number.isFinite(m.rev) ? Math.max(Math.floor(m.rev), b.rev + 1) : b.rev + 1;
+    if (m.item && typeof m.item === 'object' && active) {
+      active.items.push(m.item);
+      b.draft = null;
+      b.rev = nextRev(m.rev, b.rev);
+    }
   } else if (m.t === 'items') {
-    if (!Array.isArray(m.items)) return b;
-    b.items = m.items;
-    b.draft = null;
-    b.rev = Number.isFinite(m.rev) ? Math.max(Math.floor(m.rev), b.rev + 1) : b.rev + 1;
+    if (Array.isArray(m.items) && active) {
+      active.items = cleanItems(m.items);
+      b.draft = null;
+      b.rev = nextRev(m.rev, b.rev);
+    }
   } else if (m.t === 'draft') {
     b.draft = m.item && typeof m.item === 'object' ? m.item : null;
   } else if (m.t === 'pts') {
     if (b.draft && b.draft.id === m.id && Array.isArray(b.draft.pts) && Array.isArray(m.pts)) b.draft.pts.push(...m.pts);
   } else if (m.t === 'view') {
+    if (m.sheet && m.sheet !== b.cur) return b;
     const v = cleanView(m.view);
-    if (v) b.view = v;
+    if (v && active) active.view = v;
+  } else if (m.t === 'sheet-new') {
+    const src = m.sheet && typeof m.sheet === 'object' ? m.sheet : {};
+    let id = typeof src.id === 'string' && src.id ? src.id.slice(0, 80) : randomUUID();
+    if (b.sheets.some((s) => s.id === id)) id = randomUUID();
+    const sh = {
+      id,
+      name: cleanName(src.name, 'Sheet ' + (b.sheets.length + 1)),
+      items: cleanItems(src.items),
+      view: cleanView(m.view) || { x: 0, y: 0, s: 1 },
+    };
+    b.sheets.push(sh);
+    b.cur = sh.id;
+    b.draft = null;
+    b.rev = nextRev(m.rev, b.rev);
+  } else if (m.t === 'sheet-rename') {
+    if (typeof m.id === 'string') {
+      const sh = b.sheets.find((s) => s.id === m.id);
+      const name = typeof m.name === 'string' ? m.name.trim().slice(0, 60) : '';
+      if (sh && name) {
+        sh.name = name;
+        b.rev = nextRev(m.rev, b.rev);
+      }
+    }
+  } else if (m.t === 'sheet-cur') {
+    if (typeof m.id === 'string' && b.sheets.some((s) => s.id === m.id)) {
+      b.cur = m.id;
+      const v = cleanView(m.view);
+      if (v && activeSheet(b)) activeSheet(b).view = v;
+      b.draft = null;
+      b.rev = nextRev(m.rev, b.rev);
+    }
+  } else if (m.t === 'sheet-del') {
+    if (b.sheets.length > 1 && typeof m.id === 'string') {
+      const idx = b.sheets.findIndex((s) => s.id === m.id);
+      if (idx >= 0) {
+        const removed = b.sheets[idx].id;
+        b.sheets.splice(idx, 1);
+        if (b.cur === removed) {
+          const next = b.sheets[Math.min(idx, b.sheets.length - 1)];
+          b.cur = next.id;
+          const v = cleanView(m.view);
+          if (v) next.view = v;
+          b.draft = null;
+        }
+        b.rev = nextRev(m.rev, b.rev);
+      }
+    }
   }
   return b;
 }
 
 function outgoing(board, m) {
-  if (m.t === 'init') return { t: 'init', items: board.items, view: board.view, rev: board.rev };
-  if (m.t === 'add') return { t: 'add', item: m.item, rev: board.rev };
-  if (m.t === 'items') return { t: 'items', items: board.items, rev: board.rev };
-  if (m.t === 'view') return board.view ? { t: 'view', view: board.view } : null;
-  // (stored view keeps the teacher's visible canvas size, rw/rh)
-  if (m.t === 'draft') return { t: 'draft', item: board.draft };
-  if (m.t === 'pts') return { t: 'pts', id: m.id, pts: m.pts };
+  const active = activeSheet(board);
+  const cur = board.cur;
+  if (m.t === 'init') return { t: 'init', sheets: publicSheets(board), cur, view: active?.view || null, rev: board.rev };
+  if (m.t === 'add') return { t: 'add', item: m.item, sheet: cur, rev: board.rev };
+  if (m.t === 'items') return { t: 'items', items: active?.items || [], sheet: cur, rev: board.rev };
+  if (m.t === 'view') return active?.view ? { t: 'view', view: active.view, sheet: cur } : null;
+  if (m.t === 'draft') return { t: 'draft', item: board.draft, sheet: cur };
+  if (m.t === 'pts') return { t: 'pts', id: m.id, pts: m.pts, sheet: cur };
+  if (m.t === 'laser') {
+    const x = Number(m.x), y = Number(m.y);
+    if (typeof m.id !== 'string' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { t: 'laser', id: m.id, x, y, end: !!m.end };
+  }
+  if (m.t === 'sheet-new') {
+    return {
+      t: 'sheet-add',
+      sheet: { id: active.id, name: active.name, items: active.items || [], view: active.view },
+      cur,
+      view: active.view,
+      rev: board.rev,
+    };
+  }
+  if (m.t === 'sheet-rename') {
+    const sh = board.sheets.find((s) => s.id === m.id);
+    return sh ? { t: 'sheet-rename', id: sh.id, name: sh.name, rev: board.rev } : null;
+  }
+  if (m.t === 'sheet-cur') return { t: 'sheet-cur', id: cur, view: active?.view || null, rev: board.rev };
+  if (m.t === 'sheet-del') return { t: 'sheet-del', id: m.id, cur, view: active?.view || null, rev: board.rev };
   return null;
 }
 
@@ -191,12 +319,14 @@ async function handle(ws, data) {
     await publish({ takeover: ws.teacher });
     ws.board = await loadBoard();
     const b = ws.board;
+    const active = activeSheet(b);
     send(ws, {
       t: 'role',
       teacher: true,
       rev: b?.rev || 0,
-      items: b?.items || [],
-      view: b?.view || null,
+      sheets: b ? publicSheets(b) : [],
+      cur: b?.cur || null,
+      view: active?.view || null,
       empty: !b || b.rev === 0,
     });
     return count();
@@ -225,7 +355,14 @@ wss.on('connection', (ws) => {
   // One queue per socket keeps messages in order.
   let queue = ready.then(async () => {
     const board = await loadBoard();
-    send(ws, { t: 'init', items: board?.items || [], view: board?.view || null, rev: board?.rev || 0 });
+    const active = activeSheet(board);
+    send(ws, {
+      t: 'init',
+      sheets: board ? publicSheets(board) : [],
+      cur: board?.cur || null,
+      view: active?.view || null,
+      rev: board?.rev || 0,
+    });
     await count();
   }).catch(logError);
   ws.on('message', (data) => { queue = queue.then(() => handle(ws, data)).catch(logError); });

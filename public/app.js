@@ -12,13 +12,34 @@
   const PRESET_COLORS = ['#111827', '#dc2626', '#2563eb', '#059669'];
   const SHAPES = ['line', 'arrow', 'rect', 'ellipse'];
   const SHAPE_LABELS = { line: 'Line', arrow: 'Arrow', rect: 'Rect', ellipse: 'Oval' };
-  const SHORT_TOOL = { p: 'pen', h: 'marker', e: 'eraser', t: 'text', l: 'line', a: 'arrow', r: 'rect', o: 'ellipse', v: 'hand' };
+  const SHORT_TOOL = { p: 'pen', h: 'marker', e: 'eraser', x: 'supereraser', t: 'text', l: 'line', a: 'arrow', r: 'rect', o: 'ellipse', v: 'hand', s: 'laser' };
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   /* ---------- state ---------- */
-  let items = [], draft = null, rev = 0, gotInit = false;
+  function blankSheet(name, id) {
+    return { id: id || uid(), name: name || 'Sheet 1', items: [], view: null };
+  }
+  let sheets = [blankSheet('Sheet 1')];
+  let cur = sheets[0].id;
+  let items = sheets[0].items;
+  let draft = null, rev = 0, gotInit = false;
   let tool = 'pen', lastShape = 'line', color = '#111827', strokeSize = 4, mono = false;
+
+  function activeSheet() {
+    return sheets.find((s) => s.id === cur) || sheets[0];
+  }
+  function setItems(next) {
+    items = Array.isArray(next) ? next : [];
+    const s = activeSheet();
+    if (s) s.items = items;
+  }
+  function syncActiveSheetView() {
+    const s = activeSheet();
+    if (s && !isViewer) s.view = { x: cam.x, y: cam.y, s: cam.s };
+  }
   let cam = { x: 0, y: 0, s: 1 };
   let history = { undo: [], redo: [] };
+  const sheetHistories = new Map();
   let isViewer = true, wasTeacher = false;
   let teacherCam = null, following = true;
   let watching = 0, connected = false;
@@ -26,24 +47,41 @@
   try { key = sessionStorage.getItem('livenote-key') || ''; } catch (e) {}
 
   /* ---------- saved copy (used as a backup / when the server board is empty) ---------- */
+  function cleanClientSheet(raw, n) {
+    if (!raw || typeof raw !== 'object') return null;
+    const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 60) : 'Sheet ' + n;
+    return {
+      id: typeof raw.id === 'string' && raw.id ? raw.id.slice(0, 80) : uid(),
+      name,
+      items: Array.isArray(raw.items) ? raw.items.filter((it) => it && typeof it === 'object' && !Array.isArray(it)) : [],
+      view: validCam(raw.view),
+    };
+  }
   function migrateLegacy(saved) {
     if (!saved || typeof saved !== 'object') return null;
-    if (Array.isArray(saved.items)) return { items: saved.items, view: validCam(saved.view), rev: Number(saved.rev) || 0 };
+    if (Array.isArray(saved.sheets)) {
+      const list = saved.sheets.map((s, i) => cleanClientSheet(s, i + 1)).filter(Boolean);
+      if (!list.length) return null;
+      const curId = list.some((s) => s.id === saved.cur) ? saved.cur : list[0].id;
+      return { sheets: list, cur: curId, rev: Number(saved.rev) || 0 };
+    }
+    if (Array.isArray(saved.items)) {
+      const s = { id: 'sheet-1', name: 'Sheet 1', items: saved.items.filter((it) => it && typeof it === 'object'), view: validCam(saved.view) };
+      return { sheets: [s], cur: s.id, rev: Number(saved.rev) || 0 };
+    }
     if (Array.isArray(saved.pages)) {
-      const out = [];
-      let dx = 0;
+      const list = [];
       for (const pg of saved.pages) {
         if (!pg || !Array.isArray(pg.items)) continue;
-        for (const it of pg.items) {
-          if (!it || typeof it !== 'object') continue;
-          const c = JSON.parse(JSON.stringify(it));
-          if (Array.isArray(c.pts)) c.pts = c.pts.map((n, k) => (k % 2 === 0 ? n + dx : n));
-          for (const k of ['x', 'x1', 'x2']) if (typeof c[k] === 'number') c[k] += dx;
-          out.push(c);
-        }
-        dx += (Number(pg.w) || 1000) + 80;
+        list.push({
+          id: uid(),
+          name: typeof pg.name === 'string' && pg.name.trim() ? pg.name.trim().slice(0, 60) : 'Sheet ' + (list.length + 1),
+          items: pg.items.filter((it) => it && typeof it === 'object'),
+          view: validCam(pg.view),
+        });
       }
-      return { items: out, view: null, rev: 1 };
+      if (!list.length) return null;
+      return { sheets: list, cur: list[0].id, rev: 1 };
     }
     return null;
   }
@@ -54,7 +92,8 @@
     if (isViewer) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      try { localStorage.setItem('livenote', JSON.stringify({ items, view: cam, rev })); } catch (e) {}
+      syncActiveSheetView();
+      try { localStorage.setItem('livenote', JSON.stringify({ sheets, cur, rev })); } catch (e) {}
     }, 350);
   }
 
@@ -137,7 +176,7 @@
     cam = { x: next.x, y: next.y, s: clamp(next.s, 0.08, 8) };
     if (isLocal) {
       if (isViewer) { if (following) setFollowing(false); else updateFollowUI(); }
-      else { queueView(false); persistLocal(); }
+      else { syncActiveSheetView(); queueView(false); persistLocal(); }
     }
     render();
     if (textItem) placeEditor();
@@ -150,6 +189,7 @@
   }
   function boundsOfItem(i) {
     if (!i || typeof i !== 'object') return null;
+    if (i.type === 'eraser' || i.type === 'supereraser') return null; // erased marks don't grow the board
     if (Array.isArray(i.pts) && i.pts.length >= 2) {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (let k = 0; k < i.pts.length; k += 2) {
@@ -222,7 +262,7 @@
     cam = next;
     if (localCam) {
       if (isViewer) { if (following) setFollowing(false); else updateFollowUI(); }
-      else { queueView(false); persistLocal(); if (opts.immediate) queueView(true); }
+      else { syncActiveSheetView(); queueView(false); persistLocal(); if (opts.immediate) queueView(true); }
     }
     render();
     if (textItem) placeEditor();
@@ -293,6 +333,8 @@
     cx.setTransform(d * s, 0, 0, d * s, d * (W / 2 - cam.x * s), d * (H / 2 - cam.y * s));
     for (const it of items) drawItem(cx, it);
     if (draft) drawItem(cx, draft);
+    cx.setTransform(d, 0, 0, d, 0, 0);
+    drawLasers(cx, performance.now());
   }
   function drawItem(g, i) {
     if (!i || typeof i !== 'object') return;
@@ -307,7 +349,7 @@
       return;
     }
     if (i.type === 'marker') g.globalAlpha = 0.35;
-    if (i.type === 'eraser') g.globalCompositeOperation = 'destination-out';
+    if (i.type === 'eraser' || i.type === 'supereraser') g.globalCompositeOperation = 'destination-out';
     if (Array.isArray(i.pts) && i.pts.length >= 2) {
       const p = i.pts;
       if (p.length === 2) {
@@ -352,8 +394,9 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.classList.remove('show'), ms || 2800);
   }
-  function openDialog(html) {
+  function openDialog(html, cls) {
     const d = $('dlg');
+    d.className = cls || '';
     d.innerHTML = html;
     if (!d.open) d.showModal();
     return d;
@@ -395,7 +438,7 @@
     if (drawing) { drawing = null; draft = null; send({ t: 'draft', item: null }); }
     if (!history[from].length) return;
     history[to].push(items.slice());
-    items = history[from].pop();
+    setItems(history[from].pop());
     draft = null;
     bumpRev();
     send({ t: 'items', items, rev });
@@ -461,6 +504,88 @@
     }
   });
 
+  /* ---------- transient laser pointer (never saved to the board) ---------- */
+  const lasers = new Map();
+  let laserStroke = null, laserRaf = 0;
+
+  function pruneLasers(now) {
+    let any = false;
+    for (const [id, L] of lasers) {
+      if (L.endedAt != null) {
+        if (now - L.endedAt >= 900) { lasers.delete(id); continue; }
+        any = true;
+      } else {
+        if (now - (L.lastAt || now) > 4000) L.endedAt = now;
+        any = true;
+      }
+    }
+    return any;
+  }
+  function laserTick() {
+    laserRaf = 0;
+    const any = pruneLasers(performance.now());
+    render();
+    if (any) laserRaf = requestAnimationFrame(laserTick);
+  }
+  function scheduleLaserFade() {
+    if (!laserRaf) laserRaf = requestAnimationFrame(laserTick);
+  }
+  function endLaser() {
+    if (!laserStroke) return;
+    const st = laserStroke;
+    laserStroke = null;
+    const L = lasers.get(st.id);
+    if (!L) return;
+    L.endedAt = performance.now();
+    const last = L.pts[L.pts.length - 1];
+    if (last) send({ t: 'laser', id: st.id, x: last.x, y: last.y, end: true });
+    scheduleLaserFade();
+    render();
+  }
+  function clearLasers() {
+    endLaser();
+    lasers.clear();
+    render();
+  }
+  function drawLasers(g, now) {
+    if (!lasers.size) return;
+    for (const L of lasers.values()) {
+      const pts = L.pts;
+      if (!pts.length) continue;
+      let fade = 1;
+      if (L.endedAt != null) {
+        fade = clamp(1 - (now - L.endedAt) / 900, 0, 1);
+        if (fade <= 0) continue;
+      }
+      const sp = pts.map((p) => toScreen(p.x, p.y));
+      g.save();
+      g.globalAlpha = fade;
+      g.lineCap = g.lineJoin = 'round';
+      if (sp.length > 1) {
+        const trace = () => {
+          g.beginPath();
+          g.moveTo(sp[0].x, sp[0].y);
+          for (let k = 1; k < sp.length; k++) g.lineTo(sp[k].x, sp[k].y);
+          g.stroke();
+        };
+        g.strokeStyle = 'rgba(248,113,113,.22)'; g.lineWidth = 16; trace();
+        g.strokeStyle = 'rgba(239,68,68,.65)'; g.lineWidth = 4.5; trace();
+      }
+      const last = sp[sp.length - 1];
+      const r = 24 * (1 + 0.1 * Math.sin(now / 150));
+      const grad = g.createRadialGradient(last.x, last.y, 0, last.x, last.y, r);
+      grad.addColorStop(0, 'rgba(255,255,255,.95)');
+      grad.addColorStop(.18, 'rgba(254,202,202,.92)');
+      grad.addColorStop(.42, 'rgba(239,68,68,.75)');
+      grad.addColorStop(1, 'rgba(239,68,68,0)');
+      g.fillStyle = grad;
+      g.beginPath(); g.arc(last.x, last.y, r, 0, TAU); g.fill();
+      g.fillStyle = 'rgba(255,255,255,.95)';
+      g.beginPath(); g.arc(last.x, last.y, 3.5, 0, TAU); g.fill();
+      g.restore();
+    }
+  }
+
   /* ---------- pointer input: one finger draws, two fingers pan + pinch zoom ---------- */
   const pointers = new Map();
   let drawing = null, pinch = null, pan = null, sent = 0, lastSend = 0;
@@ -489,6 +614,7 @@
     pointers.set(e.pointerId, p);
 
     if (pointers.size === 2) {
+      endLaser();
       if (drawing) {
         drawing = null; draft = null;
         if (!isViewer) send({ t: 'draft', item: null });
@@ -509,10 +635,22 @@
     if (e.button !== 0) return;
     const w = toWorld(p.x, p.y);
     if (tool === 'text') { startText(w.x, w.y); return; }
+    if (tool === 'laser') {
+      finishText();
+      const lid = uid(), now = performance.now();
+      const L = { id: lid, pts: [{ x: w.x, y: w.y, t: now }], endedAt: null, lastAt: now };
+      lasers.set(lid, L);
+      laserStroke = { id: lid, pointerId: e.pointerId, lastSent: now };
+      document.body.classList.add('dragging');
+      send({ t: 'laser', id: lid, x: w.x, y: w.y });
+      scheduleLaserFade();
+      render();
+      return;
+    }
     finishText();
     const dw = drawingWidth(tool);
     drawing = { id: uid(), type: tool, color, width: dw };
-    if (['pen', 'marker', 'eraser'].includes(tool)) drawing.pts = [w.x, w.y];
+    if (['pen', 'marker', 'eraser', 'supereraser'].includes(tool)) drawing.pts = [w.x, w.y];
     else Object.assign(drawing, { x1: w.x, y1: w.y, x2: w.x, y2: w.y });
     draft = drawing;
     sent = drawing.pts ? drawing.pts.length : 0;
@@ -522,6 +660,7 @@
   });
 
   function drawingWidth(t) {
+    if (t === 'supereraser') return Math.max(160, strokeSize * 20);
     if (t === 'eraser') return strokeSize * 5;
     if (t === 'marker') return strokeSize * 4;
     return strokeSize;
@@ -548,6 +687,25 @@
       }
       return;
     }
+    if (laserStroke && laserStroke.pointerId === e.pointerId) {
+      const L = lasers.get(laserStroke.id);
+      if (L) {
+        const w = toWorld(p.x, p.y), now = performance.now();
+        const last = L.pts[L.pts.length - 1];
+        if (!last || Math.hypot(w.x - last.x, w.y - last.y) > 0.5 / cam.s) {
+          L.pts.push({ x: w.x, y: w.y, t: now });
+          if (L.pts.length > 180) L.pts.shift();
+        }
+        L.lastAt = now;
+        if (now - laserStroke.lastSent > 30) {
+          laserStroke.lastSent = now;
+          send({ t: 'laser', id: L.id, x: w.x, y: w.y });
+        }
+      }
+      scheduleLaserFade();
+      render();
+      return;
+    }
     if (!drawing) return;
     const w = toWorld(p.x, p.y);
     if (drawing.pts) drawing.pts.push(Math.round(w.x * 10) / 10, Math.round(w.y * 10) / 10);
@@ -558,6 +716,7 @@
 
   function pointerUp(e) {
     if (!pointers.delete(e.pointerId)) return;
+    if (laserStroke && laserStroke.pointerId === e.pointerId) endLaser();
     if (pointers.size < 2) pinch = null;
     if (pointers.size === 0) {
       pan = null;
@@ -603,6 +762,7 @@
   }
   function setTool(t) {
     finishText();
+    if (t !== 'laser') endLaser();
     if (SHAPES.includes(t)) lastShape = t;
     tool = t;
     document.querySelectorAll('.tool[data-tool]').forEach((b) => {
@@ -619,6 +779,7 @@
     document.querySelectorAll('.shape-opt').forEach((b) => b.classList.toggle('on', b.dataset.shape === shownShape));
     document.body.classList.toggle('tool-hand', t === 'hand');
     document.body.classList.toggle('tool-text', t === 'text');
+    document.body.classList.toggle('tool-laser', t === 'laser');
     updateSizeUI();
     closePopovers();
   }
@@ -649,9 +810,9 @@
     $('sizeBtn').style.setProperty('--c', color);
     $('sizePreview').style.height = clamp(strokeSize, 2, 30) + 'px';
     $('sizePreview').style.background = color;
-    $('sizePreview').style.opacity = tool === 'marker' ? (0.5 + (strokeSize - 1) / 58) : tool === 'eraser' ? ((strokeSize - 1) / 50) : '1';
+    $('sizePreview').style.opacity = tool === 'marker' ? (0.5 + (strokeSize - 1) / 58) : (tool === 'eraser' || tool === 'supereraser') ? ((strokeSize - 1) / 50) : '1';
     const title = $('sizePop').querySelector('.pop-title span');
-    if (title) title.textContent = tool === 'text' ? 'Text size' : 'Thickness';
+    if (title) title.textContent = tool === 'text' ? 'Text size' : tool === 'supereraser' ? 'Super eraser size' : tool === 'eraser' ? 'Eraser size' : 'Thickness';
   }
 
   document.querySelectorAll('.tool[data-tool]').forEach((b) => { b.onclick = () => setTool(b.dataset.tool); });
@@ -685,18 +846,242 @@
   $('menuFit').onclick = () => { closePopovers(); fitToContent({ local: true, immediate: true }); };
   $('zoomIn').onclick = () => { closePopovers(); zoomBy(1.25); };
   $('zoomOut').onclick = () => { closePopovers(); zoomBy(0.8); };
-  $('clear').onclick = () => {
-    closePopovers();
-    finishText();
-    if (!items.length) { toast('The board is already empty'); return; }
-    if (confirm('Clear the whole board for everyone? You can undo this.')) {
-      changeItems((a) => { a.length = 0; });
-      toast('Board cleared — tap Undo to bring it back');
-    }
-  };
+  $('clear').onclick = () => { closePopovers(); clearActiveSheet(); };
   $('save').onclick = () => { closePopovers(); exportPNG(); };
   $('helpBtn').onclick = () => { closePopovers(); showHelp(); };
   $('followBtn').onclick = followTeacher;
+  $('sheetChip').onclick = () => {
+    closePopovers();
+    if (isViewer) { toast('Following your teacher\'s sheet', false, 1600); return; }
+    openSheetPanel();
+  };
+  $('newSheet').onclick = () => { closePopovers(); createSheet(); };
+  $('deleteSheet').onclick = () => { closePopovers(); requestDeleteActiveSheet(); };
+
+  /* ---------- sheets ---------- */
+  function nextSheetName() {
+    let max = 0;
+    for (const s of sheets) {
+      const m = /^Sheet (\d+)$/.exec(s.name || '');
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+    return 'Sheet ' + Math.max(max + 1, sheets.length + 1);
+  }
+  function updateSheetUI() {
+    const s = activeSheet();
+    if (!s) return;
+    const idx = Math.max(0, sheets.findIndex((x) => x.id === s.id));
+    const nameEl = $('sheetName'), countEl = $('sheetCount'), chip = $('sheetChip');
+    if (nameEl) nameEl.textContent = s.name;
+    if (countEl) countEl.textContent = (idx + 1) + '/' + sheets.length;
+    if (chip) {
+      chip.title = isViewer
+        ? 'Following: ' + s.name + ' (' + (idx + 1) + ' of ' + sheets.length + ')'
+        : 'Sheets — ' + s.name + ' (' + (idx + 1) + ' of ' + sheets.length + ')';
+      chip.setAttribute('aria-label', 'Sheets: ' + s.name + ', ' + (idx + 1) + ' of ' + sheets.length);
+    }
+  }
+  function rememberHistory() {
+    const s = activeSheet();
+    if (s) sheetHistories.set(s.id, history);
+  }
+  function restoreHistory(id) {
+    return sheetHistories.get(id) || { undo: [], redo: [] };
+  }
+  function stopDraftForSheetChange() {
+    finishText();
+    endLaser();
+    if (drawing) { drawing = null; draft = null; if (!isViewer) send({ t: 'draft', item: null }); }
+    if (viewTimer) { clearTimeout(viewTimer); viewTimer = 0; cameraMoved = false; }
+  }
+  function switchSheet(id) {
+    if (isViewer || id === cur) return;
+    const target = sheets.find((s) => s.id === id);
+    if (!target) return;
+    stopDraftForSheetChange();
+    clearLasers();
+    syncActiveSheetView();
+    rememberHistory();
+    cur = target.id;
+    setItems(Array.isArray(target.items) ? target.items : (target.items = []));
+    draft = null;
+    history = restoreHistory(cur);
+    updateHistoryButtons();
+    const v = validCam(target.view);
+    cam = v ? rawCam(v) : { x: 0, y: 0, s: 1 };
+    target.view = viewPayload();
+    bumpRev();
+    send({ t: 'sheet-cur', id: cur, view: target.view, rev });
+    persistLocal();
+    updateSheetUI();
+    render();
+    if (textItem) placeEditor();
+  }
+  function createSheet() {
+    if (isViewer) return;
+    stopDraftForSheetChange();
+    clearLasers();
+    syncActiveSheetView();
+    rememberHistory();
+    const s = blankSheet(nextSheetName());
+    sheets.push(s);
+    cur = s.id;
+    setItems(s.items);
+    draft = null;
+    history = { undo: [], redo: [] };
+    sheetHistories.set(s.id, history);
+    updateHistoryButtons();
+    cam = { x: 0, y: 0, s: 1 };
+    s.view = viewPayload();
+    bumpRev();
+    send({ t: 'sheet-new', sheet: { id: s.id, name: s.name }, view: s.view, rev });
+    persistLocal();
+    updateSheetUI();
+    render();
+    toast(s.name + ' added');
+  }
+  function duplicateActiveSheet() {
+    if (isViewer) return;
+    const src = activeSheet();
+    stopDraftForSheetChange();
+    clearLasers();
+    syncActiveSheetView();
+    rememberHistory();
+    const copy = blankSheet(nextSheetName());
+    try {
+      copy.items = src.items.map((it) => {
+        const cloned = JSON.parse(JSON.stringify(it));
+        cloned.id = uid();
+        return cloned;
+      });
+    } catch (e) { toast('Could not duplicate this sheet', true); return; }
+    sheets.push(copy);
+    cur = copy.id;
+    setItems(copy.items);
+    draft = null;
+    history = { undo: [], redo: [] };
+    sheetHistories.set(copy.id, history);
+    updateHistoryButtons();
+    copy.view = viewPayload();
+    bumpRev();
+    send({ t: 'sheet-new', sheet: { id: copy.id, name: copy.name, items: copy.items }, view: copy.view, rev });
+    persistLocal();
+    updateSheetUI();
+    render();
+    toast(src.name + ' duplicated as ' + copy.name);
+  }
+  function renameSheet(id, rawName) {
+    if (isViewer) return;
+    const s = sheets.find((x) => x.id === id);
+    if (!s) return;
+    const name = String(rawName == null ? '' : rawName).trim().slice(0, 60);
+    if (!name || name === s.name) return;
+    s.name = name;
+    bumpRev();
+    send({ t: 'sheet-rename', id, name, rev });
+    persistLocal();
+    updateSheetUI();
+    toast('Renamed to ' + name);
+  }
+  function requestRenameActiveSheet() {
+    if (isViewer) return;
+    const s = activeSheet();
+    const name = prompt('Rename sheet', s.name);
+    if (name != null) renameSheet(s.id, name);
+  }
+  function cycleSheet(dir) {
+    if (isViewer || sheets.length < 2) return;
+    const i = Math.max(0, sheets.findIndex((s) => s.id === cur));
+    const next = sheets[(i + dir + sheets.length) % sheets.length];
+    if (next) switchSheet(next.id);
+  }
+  function deleteSheetNow(id) {
+    if (isViewer) return;
+    if (sheets.length <= 1) { toast('Keep at least one sheet — clear it instead', true, 3200); return; }
+    const idx = sheets.findIndex((s) => s.id === id);
+    if (idx < 0) return;
+    stopDraftForSheetChange();
+    clearLasers();
+    const wasActive = cur === id;
+    const removedName = sheets[idx].name;
+    if (wasActive) rememberHistory();
+    sheets.splice(idx, 1);
+    sheetHistories.delete(id);
+    if (wasActive) {
+      const nextSheet = sheets[Math.min(idx, sheets.length - 1)];
+      cur = nextSheet.id;
+      setItems(Array.isArray(nextSheet.items) ? nextSheet.items : (nextSheet.items = []));
+      draft = null;
+      history = restoreHistory(cur);
+      updateHistoryButtons();
+      const v = validCam(nextSheet.view);
+      cam = v ? rawCam(v) : { x: 0, y: 0, s: 1 };
+      nextSheet.view = viewPayload();
+    }
+    bumpRev();
+    send({ t: 'sheet-del', id, view: wasActive ? activeSheet().view : undefined, rev });
+    persistLocal();
+    updateSheetUI();
+    render();
+    toast(removedName + ' deleted');
+  }
+  function requestDeleteActiveSheet() {
+    if (isViewer) return;
+    if (sheets.length <= 1) { toast('Keep at least one sheet — clear it instead', true, 3200); return; }
+    const s = activeSheet();
+    if (!confirm('Delete "' + s.name + '"' + (s.items.length ? ' and its drawings' : '') + '?')) return;
+    deleteSheetNow(s.id);
+  }
+  function clearActiveSheet() {
+    closePopovers();
+    finishText();
+    const s = activeSheet();
+    if (!items.length) { toast('This sheet is already empty'); return; }
+    if (confirm('Clear everything on "' + s.name + '" for everyone? You can undo this.')) {
+      changeItems((a) => { a.length = 0; });
+      updateSheetUI();
+      toast('Sheet cleared — tap Undo to bring it back');
+    }
+  }
+  function openSheetPanel() {
+    closePopovers();
+    if (isViewer) return;
+    const rows = sheets.map((s) => {
+      const on = s.id === cur;
+      const n = Array.isArray(s.items) ? s.items.length : 0;
+      return '<button type="button" class="sheet-row' + (on ? ' on' : '') + '" data-sheet="' + esc(s.id) + '">' +
+        '<span class="sheet-ic"><svg class="ic"><use href="#i-sheets"/></svg></span>' +
+        '<span class="sheet-meta"><strong>' + esc(s.name) + '</strong><small>' + n + (n === 1 ? ' item' : ' items') + '</small></span>' +
+        (on ? '<span class="sheet-check">Current</span>' : '<span class="sheet-open">Open</span>') +
+        '</button>';
+    }).join('');
+    const d = openDialog(
+      '<h2 id="dlgTitle"><svg class="ic"><use href="#i-sheets"/></svg>Sheets</h2>' +
+      '<p>Every sheet is its own endless canvas. Students follow the sheet you open.</p>' +
+      '<div class="sheet-list">' + rows + '</div>' +
+      '<div class="sheet-actions">' +
+        '<button class="btn primary" type="button" id="sheetNew"><svg class="ic"><use href="#i-plus"/></svg>New sheet</button>' +
+        '<button class="btn" type="button" id="sheetDup">Duplicate</button>' +
+        '<button class="btn" type="button" id="sheetRename">Rename</button>' +
+        '<button class="btn" type="button" id="sheetClear">Clear sheet</button>' +
+        '<button class="btn danger" type="button" id="sheetDelete"' + (sheets.length <= 1 ? ' disabled' : '') + '>Delete sheet</button>' +
+      '</div>' +
+      '<div class="dlg-actions"><button class="btn" type="button" data-close>Done</button></div>',
+      'sheet-dialog'
+    );
+    d.querySelectorAll('[data-sheet]').forEach((b) => {
+      b.onclick = () => {
+        const id = b.dataset.sheet;
+        d.close();
+        if (id !== cur) switchSheet(id);
+      };
+    });
+    d.querySelector('#sheetNew').onclick = () => { d.close(); createSheet(); };
+    d.querySelector('#sheetDup').onclick = () => { d.close(); duplicateActiveSheet(); };
+    d.querySelector('#sheetRename').onclick = () => { d.close(); requestRenameActiveSheet(); };
+    d.querySelector('#sheetClear').onclick = () => { d.close(); clearActiveSheet(); };
+    d.querySelector('#sheetDelete').onclick = () => { d.close(); requestDeleteActiveSheet(); };
+  }
 
   /* ---------- image uploads ---------- */
   function openImagePicker() {
@@ -827,10 +1212,13 @@
       '<div class="help-row"><span>Fullscreen</span><kbd>F</kbd></div>' +
       '</div><div class="help-h">Tools</div><div class="help-list">' +
       '<div class="help-row"><span>Pen · Marker · Eraser</span><kbd>P · H · E</kbd></div>' +
+      '<div class="help-row"><span>Super eraser (big area)</span><kbd>X</kbd></div>' +
+      '<div class="help-row"><span>Laser pointer (live only)</span><kbd>S</kbd></div>' +
       '<div class="help-row"><span>Text note</span><kbd>T</kbd></div>' +
       '<div class="help-row"><span>Line · Arrow · Rect · Oval</span><kbd>L · A · R · O</kbd></div>' +
       '<div class="help-row"><span>Add image from device</span><kbd>I</kbd></div>' +
       '<div class="help-row"><span>Move tool</span><kbd>V</kbd></div>' +
+      '<div class="help-row"><span>Previous / next sheet</span><kbd>[ · ]</kbd></div>' +
       '<div class="help-row"><span>Undo / Redo</span><kbd>⌘/Ctrl + Z</kbd></div>' +
       '</div><div class="dlg-actions"><button class="btn primary" type="button" data-close>Got it</button></div>'
     );
@@ -904,6 +1292,7 @@
     if (isViewer) return;
     if (SHORT_TOOL[k]) { e.preventDefault(); setTool(SHORT_TOOL[k]); return; }
     if (k === 'i') { e.preventDefault(); openImagePicker(); return; }
+    if (k === '[' || k === ']') { e.preventDefault(); cycleSheet(k === ']' ? 1 : -1); return; }
     if (k === 'm') { e.preventDefault(); $('mono').click(); }
   });
 
@@ -945,6 +1334,7 @@
   }
   function setRole(teacher) {
     if (!teacher) {
+      endLaser();
       drawing = null; draft = null; pinch = null; pan = null; pointers.clear();
       if (textItem) { textItem = null; editor.style.display = 'none'; editor.blur(); }
       document.body.classList.remove('dragging');
@@ -957,22 +1347,44 @@
     setTool(tool);
     updateFollowUI();
     updateHistoryButtons();
+    updateSheetUI();
     updateStatus();
   }
 
-  function applyBoard(m) {
-    items = Array.isArray(m.items) ? m.items : [];
+  function adoptBoard(m) {
+    let list = [];
+    if (Array.isArray(m.sheets)) list = m.sheets.map((s, i) => cleanClientSheet(s, i + 1)).filter(Boolean);
+    else if (Array.isArray(m.items)) list = [cleanClientSheet({ id: 'sheet-1', name: 'Sheet 1', items: m.items, view: m.view }, 1)];
+    if (!list.length) list = [blankSheet('Sheet 1')];
+    const seen = new Set();
+    for (const s of list) { while (seen.has(s.id)) s.id = uid(); seen.add(s.id); }
+    sheets = list;
+    cur = sheets.some((s) => s.id === m.cur) ? m.cur : sheets[0].id;
+    const active = activeSheet();
+    const v = validCam(m.view);
+    if (v) active.view = v;
+    setItems(active.items);
     rev = Number.isFinite(Number(m.rev)) ? Number(m.rev) : 0;
     draft = null;
     history = { undo: [], redo: [] };
+    sheetHistories.clear();
     gotInit = true;
     updateHistoryButtons();
+    updateSheetUI();
+  }
+  function sendInit() {
+    send({
+      t: 'init',
+      sheets: sheets.map((s) => ({ id: s.id, name: s.name, items: s.items, view: validCam(s.view) })),
+      cur,
+      rev,
+    });
   }
 
   function handleInit(m) {
     // While reconnecting as teacher we keep our local copy; role will reconcile revisions.
     if (wasTeacher && !isViewer) return;
-    applyBoard(m);
+    adoptBoard(m);
     const v = validCam(m.view);
     if (v) {
       teacherCam = { ...v };
@@ -986,6 +1398,19 @@
     render();
     if (textItem) placeEditor();
     updateFollowUI();
+  }
+
+  function followSheetView(view) {
+    const v = validCam(view);
+    if (!v) return false;
+    teacherCam = { ...v };
+    if (isViewer && following) {
+      cam = viewerCamFor(v);
+      render();
+      if (textItem) placeEditor();
+    }
+    updateFollowUI();
+    return true;
   }
 
   function receive(m) {
@@ -1005,49 +1430,48 @@
           try { sessionStorage.setItem('livenote-key', key); } catch (e) {}
           gotInit = true;
           if (!resume) {
-            const serverRev = Number(m.rev) || 0;
-            const useSaved = !!(m.empty && saved && Array.isArray(saved.items) && saved.items.length);
+            const useSaved = !!(m.empty && saved && Array.isArray(saved.sheets)
+              && saved.sheets.some((s) => Array.isArray(s.items) && s.items.length));
             if (useSaved) {
-              items = saved.items.slice(); rev = Math.max(0, Number(saved.rev) || 0); draft = null;
-              history = { undo: [], redo: [] };
-              const v = validCam(saved.view);
+              adoptBoard({
+                sheets: JSON.parse(JSON.stringify(saved.sheets)),
+                cur: saved.cur,
+                rev: Math.max(0, Number(saved.rev) || 0),
+              });
+              const v = validCam(activeSheet().view);
               cam = v ? rawCam(v) : { x: 0, y: 0, s: 1 };
               if (!v) fitToContent({ local: true });
-              send({ t: 'init', items, view: { ...cam }, rev });
+              sendInit();
               queueView(true);
               toast('Restored your saved board');
             } else {
-              items = Array.isArray(m.items) ? m.items : [];
-              rev = serverRev;
-              draft = null;
-              history = { undo: [], redo: [] };
+              adoptBoard(m);
               const v = validCam(m.view);
               if (v) cam = rawCam(v);
               else if (items.length) fitToContent({ local: true });
               else cam = { x: 0, y: 0, s: 1 };
-              if (m.empty || !v) { send({ t: 'init', items, view: { ...cam }, rev }); queueView(true); }
+              if (m.empty || !v) { sendInit(); queueView(true); }
             }
           } else {
             const serverRev = Number(m.rev) || 0;
             if (rev > serverRev) {
-              send({ t: 'init', items, view: { ...cam }, rev });
+              sendInit();
               queueView(true);
             } else if (rev < serverRev) {
-              items = Array.isArray(m.items) ? m.items : [];
-              rev = serverRev;
-              draft = null;
-              history = { undo: [], redo: [] };
+              adoptBoard(m);
               const v = validCam(m.view);
               if (v) cam = rawCam(v);
               else if (items.length) fitToContent({ local: true });
               else cam = { x: 0, y: 0, s: 1 };
             } else {
-              send({ t: 'init', items, view: { ...cam }, rev });
+              sendInit();
               queueView(true);
             }
           }
           gotInit = true;
+          persistLocal();
           updateHistoryButtons();
+          updateSheetUI();
           keepAwake();
           render();
           if (textItem) placeEditor();
@@ -1070,38 +1494,116 @@
         toast(m.msg || 'Something went wrong', true, 5200);
         break;
       case 'view': {
-        const v = validCam(m.view);
-        if (!v) break;
-        teacherCam = { ...v };
-        if (isViewer && following) {
-          cam = viewerCamFor(v);
-          render();
-          if (textItem) placeEditor();
-        }
-        updateFollowUI();
+        if (m.sheet && m.sheet !== cur) break;
+        followSheetView(m.view);
         break;
       }
       case 'add':
         if (isViewer) {
+          if (m.sheet && m.sheet !== cur) break;
           if (m.item) items.push(m.item);
           draft = null;
           if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+          updateSheetUI();
           render();
         }
         break;
       case 'items':
         if (isViewer) {
-          items = Array.isArray(m.items) ? m.items : [];
+          if (m.sheet && m.sheet !== cur) break;
+          setItems(Array.isArray(m.items) ? m.items : []);
           draft = null;
           if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+          updateSheetUI();
           render();
         }
         break;
       case 'draft':
-        if (isViewer) { draft = m.item || null; render(); }
+        if (isViewer) {
+          if (m.sheet && m.sheet !== cur) break;
+          draft = m.item || null;
+          render();
+        }
         break;
       case 'pts':
-        if (isViewer && draft && draft.id === m.id && Array.isArray(m.pts)) { draft.pts.push(...m.pts); render(); }
+        if (isViewer && (!m.sheet || m.sheet === cur) && draft && draft.id === m.id && Array.isArray(m.pts)) { draft.pts.push(...m.pts); render(); }
+        break;
+      case 'laser':
+        if (isViewer && typeof m.id === 'string') {
+          const x = Number(m.x), y = Number(m.y);
+          if (Number.isFinite(x) && Number.isFinite(y)) {
+            const now = performance.now();
+            let L = lasers.get(m.id);
+            if (!L) { L = { id: m.id, pts: [], endedAt: null, lastAt: now }; lasers.set(m.id, L); }
+            L.pts.push({ x, y, t: now });
+            if (L.pts.length > 180) L.pts.shift();
+            L.lastAt = now;
+            if (m.end) L.endedAt = now;
+            scheduleLaserFade();
+            render();
+          }
+        }
+        break;
+      case 'sheet-add':
+        if (isViewer) {
+          clearLasers();
+          const sh = cleanClientSheet(m.sheet, sheets.length + 1);
+          if (sh && !sheets.some((s) => s.id === sh.id)) sheets.push(sh);
+          if (m.cur && sheets.some((s) => s.id === m.cur)) {
+            cur = m.cur;
+            setItems(activeSheet().items);
+            draft = null;
+          }
+          if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+          followSheetView(m.view);
+          updateSheetUI();
+          render();
+        }
+        break;
+      case 'sheet-rename':
+        if (isViewer && typeof m.id === 'string') {
+          const sh = sheets.find((s) => s.id === m.id);
+          const name = typeof m.name === 'string' ? m.name.trim().slice(0, 60) : '';
+          if (sh && name) {
+            sh.name = name;
+            if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+            updateSheetUI();
+          }
+        }
+        break;
+      case 'sheet-cur':
+        if (isViewer) {
+          if (m.id && sheets.some((s) => s.id === m.id)) {
+            clearLasers();
+            cur = m.id;
+            setItems(activeSheet().items);
+            draft = null;
+            if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+            followSheetView(m.view);
+            updateSheetUI();
+            render();
+          }
+        }
+        break;
+      case 'sheet-del':
+        if (isViewer) {
+          clearLasers();
+          const idx = sheets.findIndex((s) => s.id === m.id);
+          if (idx >= 0 && sheets.length > 1) {
+            const wasCur = cur === m.id;
+            sheets.splice(idx, 1);
+            if (wasCur || !sheets.some((s) => s.id === cur)) {
+              cur = sheets.some((s) => s.id === m.cur) ? m.cur : sheets[Math.min(idx, sheets.length - 1)].id;
+              setItems(activeSheet().items);
+              draft = null;
+              if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+              followSheetView(m.view);
+            }
+          }
+          if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+          updateSheetUI();
+          render();
+        }
         break;
     }
   }
@@ -1189,6 +1691,7 @@
   updateHistoryButtons();
   updateTeachButton();
   updateFollowUI();
+  updateSheetUI();
   updateFsUI();
   updateStatus();
   render();
