@@ -12,7 +12,8 @@
   const PRESET_COLORS = ['#111827', '#dc2626', '#2563eb', '#059669'];
   const SHAPES = ['line', 'arrow', 'rect', 'ellipse'];
   const SHAPE_LABELS = { line: 'Line', arrow: 'Arrow', rect: 'Rect', ellipse: 'Oval' };
-  const SHORT_TOOL = { p: 'pen', h: 'marker', e: 'eraser', x: 'supereraser', t: 'text', l: 'line', a: 'arrow', r: 'rect', o: 'ellipse', v: 'hand', s: 'laser' };
+  const SHORT_TOOL = { p: 'pen', h: 'marker', e: 'eraser', x: 'supereraser', t: 'text', l: 'line', a: 'arrow', r: 'rect', o: 'ellipse', v: 'hand', s: 'laser', g: 'redlaser' };
+  const RED_LASER = '#ef4444';
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   /* ---------- state ---------- */
@@ -197,7 +198,7 @@
         if (x < minX) minX = x; if (x > maxX) maxX = x;
         if (y < minY) minY = y; if (y > maxY) maxY = y;
       }
-      const pad = (i.width || 1) / 2 + 2;
+      const pad = i.type === 'redlaser' ? Math.max(4, (i.width || 3) * 2.6 + 2) : (i.width || 1) / 2 + 2;
       return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
     }
     if (i.type === 'image' && [i.x, i.y, i.w, i.h].every(Number.isFinite) && i.w > 0 && i.h > 0) {
@@ -319,6 +320,7 @@
   }
   function paint() {
     queued = false;
+    updateLaserClearUI();
     syncCanvas();
     const W = W_(), H = H_(), d = dpr, s = cam.s;
     const key = W + ',' + H + ',' + d + ',' + cam.x + ',' + cam.y + ',' + s;
@@ -347,6 +349,44 @@
     if (i.type === 'image') {
       const img = imageFor(i);
       if (img) g.drawImage(img, i.x, i.y, i.w, i.h);
+      g.restore();
+      return;
+    }
+    if (i.type === 'redlaser') {
+      // Persistent red laser marks: always red, glowing, and kept until explicitly cleared.
+      const p = Array.isArray(i.pts) ? i.pts : [];
+      if (p.length < 2) { g.restore(); return; }
+      const lw = Math.max(1, i.width || 3);
+      if (p.length === 2) {
+        const layers = [
+          ['rgba(239,68,68,.16)', lw * 2.6],
+          ['rgba(239,68,68,.4)', lw * 1.25],
+          ['rgba(239,68,68,.96)', lw * 0.6],
+          ['rgba(254,202,202,.8)', lw * 0.24],
+        ];
+        for (const [fill, r] of layers) {
+          g.fillStyle = fill;
+          g.beginPath(); g.arc(p[0], p[1], r, 0, TAU); g.fill();
+        }
+        g.restore();
+        return;
+      }
+      const trace = () => {
+        g.beginPath();
+        g.moveTo(p[0], p[1]);
+        for (let k = 2; k < p.length - 2; k += 2) g.quadraticCurveTo(p[k], p[k + 1], (p[k] + p[k + 2]) / 2, (p[k + 1] + p[k + 3]) / 2);
+        g.lineTo(p[p.length - 2], p[p.length - 1]);
+      };
+      const layers = [
+        ['rgba(239,68,68,.16)', lw * 5],
+        ['rgba(239,68,68,.38)', lw * 2.3],
+        ['rgba(239,68,68,.96)', lw],
+        ['rgba(254,202,202,.72)', lw * 0.34],
+      ];
+      for (const [stroke, width] of layers) {
+        g.strokeStyle = stroke; g.lineWidth = Math.max(0.5, width);
+        trace(); g.stroke();
+      }
       g.restore();
       return;
     }
@@ -992,8 +1032,8 @@
     }
     finishText();
     const dw = drawingWidth(tool);
-    drawing = { id: uid(), type: tool, color, width: dw };
-    if (['pen', 'marker', 'eraser', 'supereraser'].includes(tool)) drawing.pts = [w.x, w.y];
+    drawing = { id: uid(), type: tool, color: tool === 'redlaser' ? RED_LASER : color, width: dw };
+    if (['pen', 'marker', 'eraser', 'supereraser', 'redlaser'].includes(tool)) drawing.pts = [w.x, w.y];
     else Object.assign(drawing, { x1: w.x, y1: w.y, x2: w.x, y2: w.y });
     draft = drawing;
     sent = drawing.pts ? drawing.pts.length : 0;
@@ -1006,6 +1046,7 @@
     if (t === 'supereraser') return Math.max(160, strokeSize * 20);
     if (t === 'eraser') return strokeSize * 5;
     if (t === 'marker') return strokeSize * 4;
+    if (t === 'redlaser') return Math.max(2, strokeSize);
     return strokeSize;
   }
 
@@ -1129,8 +1170,38 @@
     document.body.classList.toggle('tool-hand', t === 'hand');
     document.body.classList.toggle('tool-text', t === 'text');
     document.body.classList.toggle('tool-laser', t === 'laser');
+    document.body.classList.toggle('tool-redlaser', t === 'redlaser');
     updateSizeUI();
     closePopovers();
+  }
+
+  /* ---------- persistent red laser marks: clear only these, never other drawings ---------- */
+  let laserClearState = null;
+  function redLaserCount() {
+    let n = 0;
+    for (const it of items) if (it && it.type === 'redlaser') n++;
+    return n;
+  }
+  function updateLaserClearUI() {
+    const n = isViewer ? 0 : redLaserCount();
+    if (n === laserClearState) return;
+    laserClearState = n;
+    const btn = $('clearLaser'), mi = $('menuClearLaser');
+    if (btn) btn.hidden = n === 0;
+    if (mi) mi.disabled = n === 0;
+  }
+  function clearRedLasers() {
+    if (isViewer) return;
+    finishText();
+    if (!items.some((it) => it && it.type === 'redlaser')) { toast('No red laser marks to clear'); return; }
+    closePopovers();
+    clearSelection();
+    changeItems((a) => {
+      for (let k = a.length - 1; k >= 0; k--) if (a[k] && a[k].type === 'redlaser') a.splice(k, 1);
+    });
+    updateLaserClearUI();
+    updateSheetUI();
+    toast('Red laser cleared — other drawings kept');
   }
   function setColor(c) {
     c = String(c || '').toLowerCase();
@@ -1154,11 +1225,12 @@
     $('sizeOut').textContent = strokeSize;
     const dot = $('sizeDot');
     const d = Math.round(clamp(5 + strokeSize * 0.58, 6, 22));
+    const tone = tool === 'redlaser' ? RED_LASER : color;
     dot.style.width = dot.style.height = d + 'px';
-    dot.style.background = color;
-    $('sizeBtn').style.setProperty('--c', color);
+    dot.style.background = tone;
+    $('sizeBtn').style.setProperty('--c', tone);
     $('sizePreview').style.height = clamp(strokeSize, 2, 30) + 'px';
-    $('sizePreview').style.background = color;
+    $('sizePreview').style.background = tone;
     $('sizePreview').style.opacity = tool === 'marker' ? (0.5 + (strokeSize - 1) / 58) : (tool === 'eraser' || tool === 'supereraser') ? ((strokeSize - 1) / 50) : '1';
     const title = $('sizePop').querySelector('.pop-title span');
     if (title) title.textContent = tool === 'text' ? 'Text size' : tool === 'supereraser' ? 'Super eraser size' : tool === 'eraser' ? 'Eraser size' : 'Thickness';
@@ -1196,6 +1268,8 @@
   $('zoomIn').onclick = () => { closePopovers(); zoomBy(1.25); };
   $('zoomOut').onclick = () => { closePopovers(); zoomBy(0.8); };
   $('clear').onclick = () => { closePopovers(); clearActiveSheet(); };
+  $('clearLaser').onclick = clearRedLasers;
+  $('menuClearLaser').onclick = clearRedLasers;
   $('save').onclick = () => { closePopovers(); exportPNG(); };
   $('helpBtn').onclick = () => { closePopovers(); showHelp(); };
   $('followBtn').onclick = followTeacher;
@@ -1608,6 +1682,8 @@
       '<div class="help-row"><span>Pen · Marker · Eraser</span><kbd>P · H · E</kbd></div>' +
       '<div class="help-row"><span>Super eraser (big area)</span><kbd>X</kbd></div>' +
       '<div class="help-row"><span>Laser pointer (live only)</span><kbd>S</kbd></div>' +
+      '<div class="help-row"><span>Red laser (stays until cleared)</span><kbd>G</kbd></div>' +
+      '<div class="help-row"><span>Clear red laser only (keeps other drawings)</span><kbd>Clear</kbd></div>' +
       '<div class="help-row"><span>Text note</span><kbd>T</kbd></div>' +
       '<div class="help-row"><span>Line · Arrow · Rect · Oval</span><kbd>L · A · R · O</kbd></div>' +
       '<div class="help-row"><span>Add image from device</span><kbd>I</kbd></div>' +
@@ -1744,6 +1820,7 @@
     document.body.classList.toggle('viewer', isViewer);
     updateTeachButton();
     setTool(tool);
+    updateLaserClearUI();
     updateFollowUI();
     updateHistoryButtons();
     updateSheetUI();

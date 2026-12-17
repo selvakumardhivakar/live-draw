@@ -43,6 +43,8 @@ svg.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;str
 #ink{cursor:crosshair}
 body.tool-hand #ink,body.viewer #ink{cursor:grab}
 body.tool-text #ink{cursor:text}
+body.tool-redlaser #ink{cursor:crosshair}
+body.tool-redlaser .swatches{opacity:.35;pointer-events:none}
 body.dragging #ink{cursor:grabbing}
 #editor{
   position:absolute;z-index:3;display:none;border:1.5px dashed var(--accent);border-radius:4px;
@@ -129,13 +131,14 @@ body.dragging #ink{cursor:grabbing}
 .menu button.danger{color:var(--danger)}
 .menu button.danger svg{color:var(--danger)}
 .menu button.danger:hover{background:#fef2f2}
+.menu button.laser-clear-item svg{color:#dc2626}
 .menu-sep{height:1px;background:var(--line);margin:5px 6px}
 
 /* ---------- bottom dock ---------- */
 #dock{
   position:fixed;z-index:30;left:50%;transform:translateX(-50%);
   bottom:calc(10px + env(safe-area-inset-bottom,0px));
-  width:min(calc(100vw - 16px),436px);padding:7px 8px 8px;
+  width:min(calc(100vw - 16px),468px);padding:7px 8px 8px;
   display:flex;flex-direction:column;gap:6px;
   background:var(--glass);border:1px solid rgba(15,23,42,.08);border-radius:22px;
   box-shadow:0 14px 40px rgba(15,23,42,.16),0 1px 2px rgba(15,23,42,.06);
@@ -170,6 +173,13 @@ body.dragging #ink{cursor:grabbing}
 .mono-btn{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;letter-spacing:-.02em}
 .mono-btn[aria-pressed="true"]{background:var(--accent);color:#fff}
 body:not(.tool-text) .mono-btn{display:none}
+.laser-clear{background:#fef2f2;color:#b91c1c;padding:0 8px;gap:4px}
+.laser-clear:hover{background:#fee2e2}
+.laser-clear svg{width:15px;height:15px;color:#dc2626}
+@media(max-width:380px){
+  .laser-clear{min-width:32px;padding:0 6px}
+  .laser-clear .laser-clear-label{display:none}
+}
 
 .tool-row{display:flex;align-items:stretch;justify-content:center;gap:3px}
 .tool-row>.tool,.tool-row>.pop-wrap{flex:1 1 0;min-width:0;max-width:58px}
@@ -185,6 +195,10 @@ body:not(.tool-text) .mono-btn{display:none}
 .tool:active{transform:scale(.94)}
 .tool.on{background:var(--accent);color:#fff;box-shadow:0 4px 12px rgba(37,99,235,.32)}
 .tool.on:hover{background:var(--accent-dark);color:#fff}
+.tool[data-tool="redlaser"] svg{color:#dc2626}
+.tool[data-tool="redlaser"].on{background:#dc2626;box-shadow:0 4px 12px rgba(220,38,38,.32)}
+.tool[data-tool="redlaser"].on:hover{background:#b91c1c;color:#fff}
+.tool[data-tool="redlaser"].on svg{color:#fff}
 .pop-wrap{position:relative}
 .style-row .pop-wrap{flex:none}
 
@@ -336,9 +350,11 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
   .status{height:30px;padding:0 7px;font-size:12px;gap:5px}
   .menu{width:232px}
   .tool-row{gap:1px}
-  .tool{gap:1px;font-size:8px;letter-spacing:0}
+  .tool{gap:1px;font-size:7.5px;letter-spacing:0}
   .tool svg{width:18px;height:18px}
   .tool span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .swatches{gap:4px}
+  .sw{width:27px;height:27px}
 }
 
 /* ---------- short screens (phone landscape) ---------- */
@@ -374,6 +390,7 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
   <symbol id="i-supereraser" viewBox="0 0 24 24"><path d="M4 20.5h10"/><path d="m7 17 8.7-8.7a2 2 0 0 1 2.8 0l1.2 1.2a2 2 0 0 1 0 2.8L13 19H9l-2-2Z"/><path d="m11.5 11 4.5 4.5"/><path d="M5 3.5v3M3.5 5h3M19 3v2.4M17.8 4.2h2.4"/></symbol>
   <symbol id="i-sheets" viewBox="0 0 24 24"><path d="M4 7.5 12 3l8 4.5-8 4.5-8-4.5Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></symbol>
   <symbol id="i-laser" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></symbol>
+  <symbol id="i-redlaser" viewBox="0 0 24 24"><path d="M4 20 13.2 10.8"/><circle cx="15.4" cy="8.6" r="2.2" fill="currentColor" stroke="none"/><path d="M15.4 2.5v2.1M21.5 8.6h-2.1M19.7 4.3l-1.5 1.5M19.7 12.9l-1.5-1.5"/><path d="M4 20l1.2-3.2L6.2 18 4 20Z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
   <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
   <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3.5H5.5a2 2 0 0 0-2 2V8"/><path d="M16 3.5h2.5a2 2 0 0 1 2 2V8"/><path d="M3.5 16v2.5a2 2 0 0 0 2 2H8"/><path d="M20.5 16v2.5a2 2 0 0 1-2 2H16"/><rect x="8" y="8" width="8" height="8" rx="1.6"/></symbol>
@@ -421,6 +438,7 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
       <div class="menu-sep"></div>
       <button type="button" role="menuitem" id="newSheet" class="teacher-only"><svg class="ic"><use href="#i-sheets"/></svg><span>New sheet</span></button>
       <button type="button" role="menuitem" id="addImage" class="teacher-only"><svg class="ic"><use href="#i-image"/></svg><span>Add image</span><kbd>I</kbd></button>
+      <button type="button" role="menuitem" id="menuClearLaser" class="teacher-only laser-clear-item" disabled><svg class="ic"><use href="#i-redlaser"/></svg><span>Clear red laser</span></button>
       <button type="button" role="menuitem" id="save"><svg class="ic"><use href="#i-download"/></svg><span>Download PNG</span></button>
       <button type="button" role="menuitem" id="clear" class="teacher-only danger"><svg class="ic"><use href="#i-trash"/></svg><span>Clear sheet</span></button>
       <button type="button" role="menuitem" id="deleteSheet" class="teacher-only danger"><svg class="ic"><use href="#i-trash"/></svg><span>Delete sheet</span></button>
@@ -468,6 +486,7 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
         <div class="size-preview" aria-hidden="true"><span id="sizePreview"></span></div>
       </div>
     </div>
+    <button id="clearLaser" class="pill-btn laser-clear" type="button" title="Clear red laser marks — other drawings stay" aria-label="Clear red laser marks" hidden><svg class="ic"><use href="#i-redlaser"/></svg><span class="laser-clear-label">Clear</span></button>
     <button id="mono" class="pill-btn mono-btn" type="button" title="Monospace text (M)" aria-label="Monospace text" aria-pressed="false">Aa</button>
   </div>
   <div class="tool-row" role="toolbar" aria-label="Tools">
@@ -487,7 +506,8 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
         <button class="shape-opt" type="button" data-shape="ellipse" aria-label="Ellipse" title="Ellipse (O)"><svg class="ic"><use href="#i-ellipse"/></svg><span>Oval</span></button>
       </div>
     </div>
-    <button class="tool" type="button" data-tool="laser" aria-label="Laser pointer" aria-pressed="false" title="Laser pointer — point live for students (S)"><svg class="ic"><use href="#i-laser"/></svg><span>Laser</span></button>
+    <button class="tool" type="button" data-tool="laser" aria-label="Laser pointer" aria-pressed="false" title="Laser pointer — temporary live pointer (S)"><svg class="ic"><use href="#i-laser"/></svg><span>Laser</span></button>
+    <button class="tool" type="button" data-tool="redlaser" aria-label="Red laser — stays until cleared" aria-pressed="false" title="Red laser — stays on the board until you clear it (G)"><svg class="ic"><use href="#i-redlaser"/></svg><span>Red</span></button>
     <button class="tool" type="button" id="imageBtn" aria-label="Add image" title="Add image from your device (I)"><svg class="ic"><use href="#i-image"/></svg><span>Image</span></button>
     <button class="tool" type="button" data-tool="hand" aria-label="Move board or edit images" aria-pressed="false" title="Move board / edit images (V)"><svg class="ic"><use href="#i-hand"/></svg><span>Move</span></button>
   </div>

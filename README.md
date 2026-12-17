@@ -13,6 +13,10 @@ student who opens the same link sees your writing and follows your view live.
   wherever you touch or drag, perfect for clearing space quickly on a phone.
 - **Laser pointer** — use the **Laser** tool to point at anything on the board; students see
   a glowing live pointer trail that fades away and is never saved to the sheet.
+- **Red laser marks** — the **Red** laser tool draws red-only glowing annotations that stay on
+  the sheet (and sync live to students) until you clear them. Tap **Clear** in the dock or
+  **Clear red laser** in the More menu to remove only the red laser marks; pen, shapes, images,
+  and text are left untouched. Clearing is undoable.
 - **Sheet tools** — duplicate a sheet, rename it, and switch sheets without losing each
   sheet's own undo/redo history.
 - **Editable images** — with the **Move** tool, tap or drag an image to select and reposition it,
@@ -48,6 +52,8 @@ student who opens the same link sees your writing and follows your view live.
 | Draw / write | 1 finger or left mouse drag | `P` pen · `H` highlighter · `E` eraser · `T` text |
 | Super eraser | drag over an area to wipe it | `X` |
 | Laser pointer | drag to point at something live | `S` |
+| Red laser marks | Red tool: drag to mark the board; stays until cleared | `G` |
+| Clear red laser only | **Clear** button in the dock, or **Clear red laser** in the More menu | — |
 | Add image | Image button in the dock or More menu | `I` |
 | Add / edit text | Text tool: tap empty space to add, tap existing text to edit | `T` (finish with `Ctrl/⌘+Enter`) |
 | Move / select text | Move tool: drag text blocks | `V` (Move tool) |
