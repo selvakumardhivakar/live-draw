@@ -3,362 +3,418 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>Live Notepad</title>
+<meta name="theme-color" content="#ffffff">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Live Board">
+<title>Live Board — Infinite Whiteboard</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
 <style>
-*{box-sizing:border-box;margin:0;padding:0}
-html,body{height:100%;overflow:hidden;font-family:system-ui,sans-serif;background:#d9dde3;color:#1b1f24}
-body{display:flex;flex-direction:column;height:100dvh}
-.bar{display:flex;gap:6px;align-items:center;padding:6px 8px;background:#fff;overflow-x:auto;flex:none;box-shadow:0 1px 3px #0002;z-index:2}
-.bar>*{flex:none}
-button,select,input{font:inherit;font-size:14px;border:1px solid #c8ced6;border-radius:8px;background:#fff;color:inherit;height:38px;min-width:38px;padding:0 10px}
-button{cursor:pointer}
-button.on{background:#1f6feb;border-color:#1f6feb;color:#fff}
-input[type=color]{width:42px;padding:3px}
-input[type=range]{width:90px;border:0;padding:0}
-.sw{width:30px;min-width:30px;height:30px;border-radius:50%;padding:0}
-.sw.on{outline:3px solid #1f6feb;outline-offset:1px}
-#stage{flex:1;position:relative;overflow:hidden;touch-action:none}
-canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
-#editor{position:absolute;display:none;border:1px dashed #1f6feb;background:transparent;outline:0;resize:none;overflow:hidden;white-space:pre;line-height:1.3;padding:0;transform-origin:0 0}
-#bottom{padding-bottom:calc(6px + env(safe-area-inset-bottom))}
-#status{font-size:13px;margin-left:auto;padding-left:8px;white-space:nowrap}
-.viewer .edit{display:none}
-dialog{margin:auto;border:0;border-radius:12px;padding:18px;width:min(92vw,400px)}
-dialog::backdrop{background:#0006}
-dialog p{font-size:14px;margin:8px 0;line-height:1.4}
-dialog input{width:100%;margin:6px 0}
-.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
-.code{font:700 30px ui-monospace,monospace;letter-spacing:4px;text-align:center}
+:root{
+  --ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--soft:#f1f5f9;
+  --accent:#2563eb;--accent-dark:#1d4ed8;--danger:#dc2626;
+  --glass:rgba(255,255,255,.93);
+  --shadow:0 8px 30px rgba(15,23,42,.12),0 1px 2px rgba(15,23,42,.06);
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;overflow:hidden}
+body{
+  position:fixed;inset:0;background:#fff;color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,system-ui,sans-serif;
+  overscroll-behavior:none;-webkit-user-select:none;user-select:none;
+}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+button:disabled{opacity:.35;cursor:default}
+svg{display:block}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+svg.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ---------- canvas ---------- */
+#stage{position:fixed;inset:0;z-index:0;background:#fff;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#bg{pointer-events:none}
+#ink{cursor:crosshair}
+body.tool-hand #ink,body.viewer #ink{cursor:grab}
+body.dragging #ink{cursor:grabbing}
+#editor{
+  position:absolute;z-index:3;display:none;border:1.5px dashed var(--accent);border-radius:4px;
+  background:rgba(37,99,235,.045);outline:0;resize:none;overflow:hidden;white-space:pre;
+  line-height:1.3;padding:0;margin:0;transform-origin:0 0;min-width:1px;-webkit-user-select:text;user-select:text;
+}
+
+/* ---------- top bar ---------- */
+#topbar{
+  position:fixed;z-index:30;top:calc(8px + env(safe-area-inset-top,0px));
+  left:max(8px,env(safe-area-inset-left,0px));right:max(8px,env(safe-area-inset-right,0px));
+  display:flex;align-items:center;gap:3px;min-height:50px;padding:5px 6px;
+  background:var(--glass);border:1px solid rgba(15,23,42,.08);border-radius:16px;
+  box-shadow:0 4px 24px rgba(15,23,42,.09);
+  -webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);
+}
+@media(min-width:1080px){
+  #topbar{left:50%;right:auto;transform:translateX(-50%);width:1020px}
+}
+.brand{display:flex;align-items:center;gap:8px;padding:0 7px 0 3px;flex:none}
+.logo{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,#3b82f6,#1d4ed8);box-shadow:0 4px 10px rgba(37,99,235,.28)}
+.logo svg{width:19px;height:19px}
+.brand-name{font-weight:750;font-size:15px;letter-spacing:-.02em;white-space:nowrap}
+@media(max-width:899px){.brand{display:none}}
+.grow{flex:1 1 auto;min-width:0}
+
+.status{
+  display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:999px;
+  background:var(--soft);font-size:12.5px;font-weight:650;color:#475569;white-space:nowrap;
+  min-width:0;max-width:100%;overflow:hidden;flex:0 1 auto;
+}
+.status .dot{width:7px;height:7px;border-radius:50%;background:#94a3b8;flex:none}
+.status .status-extra{font-weight:550;color:#64748b;overflow:hidden;text-overflow:ellipsis}
+.status.connecting .dot{background:#f59e0b;animation:blink 1.2s ease-in-out infinite}
+.status.live{background:#fef2f2;color:#b91c1c}
+.status.live .dot{background:#ef4444;animation:pulse 1.6s ease-out infinite}
+.status.live .status-extra{color:#dc2626}
+.status.watch{background:#ecfdf5;color:#047857}
+.status.watch .dot{background:#10b981}
+.status.watch .status-extra{color:#059669}
+.status.offline{background:#fff7ed;color:#c2410c}
+.status.offline .dot{background:#f97316;animation:blink 1s ease-in-out infinite}
+@keyframes blink{50%{opacity:.35}}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(239,68,68,.55)}70%{box-shadow:0 0 0 6px rgba(239,68,68,0)}100%{box-shadow:0 0 0 0 rgba(239,68,68,0)}}
+@media(max-width:620px){.status .status-extra{display:none}.status{padding:0 9px}}
+
+.icon-btn{
+  flex:none;width:38px;height:38px;border-radius:11px;display:grid;place-items:center;
+  color:#334155;background:transparent;transition:background .15s,color .15s,transform .1s;
+}
+.icon-btn:hover{background:var(--soft);color:var(--ink)}
+.icon-btn:active{transform:scale(.94)}
+.icon-btn svg{width:21px;height:21px}
+.menu-wrap{position:relative;flex:none}
+
+.teach-btn{
+  flex:none;height:38px;padding:0 12px;border-radius:11px;display:flex;align-items:center;gap:6px;
+  font-size:13px;font-weight:700;color:#fff;background:#111827;
+  box-shadow:0 3px 10px rgba(15,23,42,.2);transition:background .15s,transform .1s;margin-left:2px;
+}
+.teach-btn:hover{background:#1e293b}
+.teach-btn:active{transform:scale(.96)}
+.teach-btn svg{width:18px;height:18px}
+.teach-btn.live{background:var(--accent);box-shadow:0 3px 10px rgba(37,99,235,.32)}
+.teach-btn.live:hover{background:var(--accent-dark)}
+@media(max-width:560px){
+  .teach-btn{width:38px;padding:0;justify-content:center}
+  .teach-btn .teach-label{display:none}
+}
+
+.menu{
+  position:absolute;top:calc(100% + 12px);right:-2px;width:244px;padding:6px;z-index:60;
+  background:#fff;border:1px solid rgba(15,23,42,.08);border-radius:15px;
+  box-shadow:0 20px 46px rgba(15,23,42,.22),0 2px 6px rgba(15,23,42,.06);
+}
+.menu button{
+  width:100%;height:40px;padding:0 10px;border-radius:9px;display:flex;align-items:center;gap:11px;
+  font-size:13.5px;font-weight:550;text-align:left;color:#1e293b;
+}
+.menu button:hover{background:var(--soft)}
+.menu button svg{width:18px;height:18px;color:var(--muted);flex:none}
+.menu button span{flex:1;white-space:nowrap}
+.menu button kbd{font:650 10.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:#94a3b8;background:#f8fafc;border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+.menu button.danger{color:var(--danger)}
+.menu button.danger svg{color:var(--danger)}
+.menu button.danger:hover{background:#fef2f2}
+.menu-sep{height:1px;background:var(--line);margin:5px 6px}
+
+/* ---------- bottom dock ---------- */
+#dock{
+  position:fixed;z-index:30;left:50%;transform:translateX(-50%);
+  bottom:calc(10px + env(safe-area-inset-bottom,0px));
+  width:min(calc(100vw - 16px),436px);padding:7px 8px 8px;
+  display:flex;flex-direction:column;gap:6px;
+  background:var(--glass);border:1px solid rgba(15,23,42,.08);border-radius:22px;
+  box-shadow:0 14px 40px rgba(15,23,42,.16),0 1px 2px rgba(15,23,42,.06);
+  -webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);
+}
+.style-row{display:flex;align-items:center;justify-content:center;gap:4px;min-height:32px}
+.swatches{display:flex;align-items:center;gap:5px;flex:none}
+.sw{
+  position:relative;flex:none;width:30px;height:30px;border-radius:50%;padding:0;background:var(--c,#111827);
+  box-shadow:inset 0 0 0 1px rgba(15,23,42,.14);transition:transform .12s,box-shadow .12s;
+}
+.sw:active{transform:scale(.9)}
+.sw.on{box-shadow:inset 0 0 0 1px rgba(15,23,42,.14),0 0 0 2px #fff,0 0 0 4px var(--accent)}
+.sw.custom{
+  display:grid;place-items:center;overflow:hidden;color:#fff;
+  background:conic-gradient(from 210deg,#ef4444,#f59e0b,#22c55e,#06b6d4,#3b82f6,#a855f7,#ef4444);
+}
+.sw.custom svg{width:14px;height:14px;pointer-events:none;filter:drop-shadow(0 1px 1px rgba(0,0,0,.45))}
+.sw.custom input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;padding:0;border:0;min-width:0}
+.divider{width:1px;height:20px;background:var(--line);margin:0 4px;flex:none}
+.pill-btn{
+  height:32px;min-width:36px;padding:0 8px;border-radius:10px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  background:var(--soft);color:#334155;font-size:12px;font-weight:700;
+  transition:background .15s,transform .1s,color .15s;
+}
+.pill-btn:hover{background:#e2e8f0}
+.pill-btn:active{transform:scale(.95)}
+.pill-btn[aria-expanded="true"]{background:#dbeafe;color:var(--accent-dark)}
+.size-dot{display:block;flex:none;border-radius:50%;background:var(--c,#111827)}
+#sizeNum{min-width:14px;text-align:center;font-variant-numeric:tabular-nums}
+.mono-btn{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;letter-spacing:-.02em}
+.mono-btn[aria-pressed="true"]{background:var(--accent);color:#fff}
+body:not(.tool-text) .mono-btn{display:none}
+
+.tool-row{display:flex;align-items:stretch;justify-content:center;gap:3px}
+.tool-row>.tool,.tool-row>.pop-wrap{flex:1 1 0;min-width:0;max-width:58px}
+.tool-row>.pop-wrap{display:flex}
+.tool-row>.pop-wrap>.tool{flex:1;max-width:none;width:100%}
+.tool{
+  height:49px;border-radius:13px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  background:transparent;color:#475569;font-size:10px;font-weight:650;letter-spacing:.01em;
+  transition:background .15s,color .15s,transform .1s,box-shadow .15s;
+}
+.tool svg{width:21px;height:21px}
+.tool:hover{background:var(--soft);color:var(--ink)}
+.tool:active{transform:scale(.94)}
+.tool.on{background:var(--accent);color:#fff;box-shadow:0 4px 12px rgba(37,99,235,.32)}
+.tool.on:hover{background:var(--accent-dark);color:#fff}
+.pop-wrap{position:relative}
+.style-row .pop-wrap{flex:none}
+
+.popover{
+  position:absolute;bottom:calc(100% + 15px);left:0;z-index:50;
+  background:#fff;border:1px solid rgba(15,23,42,.08);border-radius:17px;padding:12px;
+  box-shadow:0 18px 44px rgba(15,23,42,.22),0 2px 6px rgba(15,23,42,.06);
+}
+.popover::after{
+  content:"";position:absolute;left:var(--arrow-x,50%);bottom:-6px;width:11px;height:11px;background:#fff;
+  border-right:1px solid rgba(15,23,42,.08);border-bottom:1px solid rgba(15,23,42,.08);
+  transform:translateX(-50%) rotate(45deg);
+}
+#sizePop{width:224px}
+.pop-title{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:700;color:#334155;margin-bottom:4px}
+.pop-title output{font-variant-numeric:tabular-nums;background:var(--soft);border-radius:6px;padding:1px 7px;color:var(--ink)}
+#size{padding:0;border:0;min-width:0;width:100%;height:32px;background:transparent;accent-color:var(--accent);cursor:pointer;-webkit-appearance:auto}
+.size-preview{height:46px;margin-top:4px;border-radius:11px;background:#f8fafc;display:grid;place-items:center;overflow:hidden;padding:0 12px}
+#sizePreview{display:block;width:100%;border-radius:999px;background:var(--c,#111827);min-height:1px}
+#shapePop{display:flex;gap:3px;padding:7px}
+.shape-opt{
+  width:58px;height:58px;border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  font-size:11px;font-weight:650;color:#475569;background:transparent;transition:background .15s,color .15s;
+}
+.shape-opt svg{width:22px;height:22px}
+.shape-opt:hover{background:var(--soft);color:var(--ink)}
+.shape-opt.on{background:#eff6ff;color:var(--accent-dark)}
+
+/* ---------- viewer follow pill, focus-mode exit, toast ---------- */
+.follow-pill{
+  position:fixed;z-index:29;top:calc(68px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);
+  height:38px;padding:0 15px;border-radius:999px;display:flex;align-items:center;gap:7px;
+  background:#111827;color:#fff;font-size:13px;font-weight:650;white-space:nowrap;
+  box-shadow:0 10px 28px rgba(15,23,42,.28);
+}
+.follow-pill svg{width:16px;height:16px;color:#60a5fa}
+.follow-pill:active{transform:translateX(-50%) scale(.96)}
+#fsExit{position:fixed;z-index:35;top:calc(10px + env(safe-area-inset-top,0px));right:max(10px,env(safe-area-inset-right,0px));width:40px;height:40px;border-radius:12px;background:rgba(255,255,255,.94);border:1px solid rgba(15,23,42,.1);box-shadow:var(--shadow);color:#334155;display:grid;place-items:center}
+#toast{
+  position:fixed;z-index:70;left:50%;top:calc(68px + env(safe-area-inset-top,0px));transform:translate(-50%,-8px);
+  max-width:min(90vw,420px);padding:9px 15px;border-radius:999px;background:rgba(15,23,42,.92);color:#fff;
+  font-size:13px;font-weight:550;line-height:1.35;text-align:center;box-shadow:0 10px 28px rgba(15,23,42,.25);
+  opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;
+}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast.warn{background:#b45309}
+
+body.viewer #dock{display:none}
+body.viewer .teacher-only{display:none!important}
+body.focus-mode #topbar{display:none}
+body.focus-mode:not(.viewer) #fsExit{display:grid!important}
+body.focus-mode .follow-pill{top:calc(14px + env(safe-area-inset-top,0px))}
+body:not(.focus-mode) #fsExit{display:none!important}
+
+/* ---------- dialogs ---------- */
+dialog{
+  margin:auto;border:0;border-radius:20px;padding:22px;width:min(calc(100vw - 32px),410px);
+  background:#fff;color:var(--ink);box-shadow:0 30px 80px rgba(15,23,42,.35);max-height:min(86dvh,720px);overflow:auto;
+}
+dialog::backdrop{background:rgba(15,23,42,.45);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+dialog h2{font-size:18px;letter-spacing:-.02em;margin-bottom:6px;display:flex;align-items:center;gap:9px}
+dialog h2 svg{width:21px;height:21px;color:var(--accent)}
+dialog p{font-size:13.5px;line-height:1.5;color:var(--muted);margin-bottom:12px}
+dialog label{display:block;font-size:12.5px;font-weight:700;color:#334155;margin:10px 0 5px}
+dialog input[type=password]{
+  width:100%;height:44px;padding:0 12px;border:1.5px solid var(--line);border-radius:11px;background:#fff;
+  font-size:16px;outline:0;-webkit-user-select:text;user-select:text;
+}
+dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+.dlg-err{color:var(--danger);font-size:12.5px;font-weight:600;margin-top:7px;min-height:0}
+.dlg-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+.btn{height:42px;padding:0 17px;border-radius:11px;font-size:14px;font-weight:700;background:var(--soft);color:#334155}
+.btn:hover{background:#e2e8f0}
+.btn.primary{background:var(--accent);color:#fff;display:inline-flex;align-items:center;gap:7px;box-shadow:0 4px 12px rgba(37,99,235,.3)}
+.btn.primary:hover{background:var(--accent-dark)}
+.btn svg{width:17px;height:17px}
+.help-list{display:flex;flex-direction:column;gap:2px;margin:2px 0 4px}
+.help-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:8px 2px;border-bottom:1px solid #f1f5f9;font-size:13.5px}
+.help-row:last-child{border-bottom:0}
+.help-row span{color:#334155}
+.help-row kbd,.help-keys{font:650 11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:#475569;background:#f8fafc;border:1px solid var(--line);border-radius:6px;padding:2px 7px;white-space:nowrap}
+.help-h{font-size:11.5px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;color:#94a3b8;margin:14px 0 2px}
+.help-h:first-of-type{margin-top:2px}
+
+/* ---------- very narrow phones ---------- */
+@media(max-width:350px){
+  #topbar{min-height:46px;padding:4px;gap:1px}
+  .icon-btn,.teach-btn{width:34px;height:34px}
+  .icon-btn svg{width:20px;height:20px}
+  .status{height:30px;padding:0 7px;font-size:12px;gap:5px}
+  .menu{width:232px}
+}
+
+/* ---------- short screens (phone landscape) ---------- */
+@media(max-height:560px){
+  #topbar{top:calc(4px + env(safe-area-inset-top,0px));min-height:44px;padding:3px 5px}
+  .icon-btn,.teach-btn{height:36px}
+  .icon-btn{width:36px}
+  #dock{bottom:calc(5px + env(safe-area-inset-bottom,0px));padding:5px 7px 6px;gap:3px;width:min(calc(100vw - 16px),420px)}
+  .tool{height:42px}
+  .style-row{min-height:28px}
+  .sw{width:27px;height:27px}
+  .pill-btn{height:28px}
+  #sizePop{bottom:calc(100% + 10px)}
+  .popover{bottom:calc(100% + 10px)}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body class="viewer">
-<div class="bar edit" id="tools">
-  <button data-tool="pen" class="on" title="Pen (P)">✏️ Pen</button>
-  <button data-tool="marker" title="Highlighter (H)">🖍️</button>
-  <button data-tool="eraser" title="Eraser (E)">🧽</button>
-  <button data-tool="text" title="Text (T)">🔤 Text</button>
-  <button data-tool="line" title="Line (L)">╱</button>
-  <button data-tool="arrow" title="Arrow (A)">➜</button>
-  <button data-tool="rect" title="Rectangle (R)">▭</button>
-  <button data-tool="ellipse" title="Ellipse (O)">◯</button>
-  <button data-tool="hand" title="Move page">✋</button>
-  <button class="sw" data-color="#111111" style="background:#111111" aria-label="Black"></button>
-  <button class="sw" data-color="#d1242f" style="background:#d1242f" aria-label="Red"></button>
-  <button class="sw" data-color="#1f6feb" style="background:#1f6feb" aria-label="Blue"></button>
-  <button class="sw" data-color="#1a7f37" style="background:#1a7f37" aria-label="Green"></button>
-  <input type="color" id="color" value="#111111" title="Any colour">
-  <input type="range" id="size" min="1" max="30" value="4" title="Thickness / text size">
-  <button id="mono" title="Code font for text">{ }</button>
-</div>
-<div id="stage">
-  <canvas id="bg"></canvas><canvas id="ink"></canvas>
-  <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
-</div>
-<div class="bar" id="bottom">
-  <button class="edit" id="undo" title="Undo">↶</button>
-  <button class="edit" id="redo" title="Redo">↷</button>
-  <button class="edit" id="clear">Clear</button>
-  <button class="edit" id="prev">◀</button>
-  <span id="pageNo">1 / 1</span>
-  <button class="edit" id="next">▶</button>
-  <button class="edit" id="add">＋ Page</button>
-  <button id="fit">Fit</button>
-  <button id="save">⬇ PNG</button>
-  <button id="teach">🔒 Teacher</button>
-  <span id="status">Connecting…</span>
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l4.1-1 10.5-10.5a2.15 2.15 0 0 0-3-3L5.1 16 4 20Z"/><path d="M14 6.6l3.4 3.4"/></symbol>
+  <symbol id="i-marker" viewBox="0 0 24 24"><path d="m9 11-5.5 5.5a1.5 1.5 0 0 0 0 2.1L5.4 20.5a1.5 1.5 0 0 0 2.1 0L13 15"/><path d="m21.5 12.5-4.6 4.6a2 2 0 0 1-2.9 0l-4.6-4.6a2 2 0 0 1 0-2.9L14 5l7.5 4.6a2 2 0 0 1 0 2.9Z"/><path d="m13 3.5-4 4"/></symbol>
+  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7.5 20.5-4.3-4.2a2 2 0 0 1 0-2.9l9.4-9.5a2 2 0 0 1 2.9 0l5.6 5.6a2 2 0 0 1 0 2.9L13.5 20.5"/><path d="M21.5 20.5h-14"/><path d="m5.2 11.4 8.7 8.6"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V4.5h14V7"/><path d="M12 4.5v15"/><path d="M8.5 19.5h7"/></symbol>
+  <symbol id="i-line" viewBox="0 0 24 24"><path d="M5.5 18.5 18.5 5.5"/><circle cx="5.5" cy="18.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="5.5" r="1.5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5.5 18.5 18.5 5.5"/><path d="M9 5.5h9.5V15"/></symbol>
+  <symbol id="i-rect" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="2.2"/></symbol>
+  <symbol id="i-ellipse" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.4l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3.5H5.5a2 2 0 0 0-2 2V8"/><path d="M16 3.5h2.5a2 2 0 0 1 2 2V8"/><path d="M3.5 16v2.5a2 2 0 0 0 2 2H8"/><path d="M20.5 16v2.5a2 2 0 0 1-2 2H16"/><rect x="8" y="8" width="8" height="8" rx="1.6"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3.5H5.5a2 2 0 0 0-2 2V8"/><path d="M16 3.5h2.5a2 2 0 0 1 2 2V8"/><path d="M3.5 16v2.5a2 2 0 0 0 2 2H8"/><path d="M20.5 16v2.5a2 2 0 0 1-2 2H16"/></symbol>
+  <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M8 3.5V6a2 2 0 0 1-2 2H3.5"/><path d="M21 8h-2.5a2 2 0 0 1-2-2V3.5"/><path d="M3.5 16H6a2 2 0 0 1 2 2v2.5"/><path d="M16 21v-2.5a2 2 0 0 1 2-2h3"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-broadcast" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6"/><path d="M15.8 8.2a5.4 5.4 0 0 1 0 7.6"/><path d="M5.3 5.3a9.5 9.5 0 0 0 0 13.4"/><path d="M18.7 5.3a9.5 9.5 0 0 1 0 13.4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4.2h6V7"/><path d="m6.2 7 1 13h9.6l1-13"/><path d="M10 11v5.5M14 11v5.5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M4.5 20h15"/></symbol>
+  <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m20.5 20.5-4.6-4.6"/><path d="M10.8 8v5.6M8 10.8h5.6"/></symbol>
+  <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m20.5 20.5-4.6-4.6"/><path d="M8 10.8h5.6"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.7 2.7 0 1 1 3.9 2.4c-.8.4-1.3 1-1.3 1.9"/><circle cx="12" cy="16.8" r="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+</svg>
+
+<div id="stage" aria-label="Infinite whiteboard">
+  <canvas id="bg" aria-hidden="true"></canvas>
+  <canvas id="ink" aria-label="Whiteboard drawing area"></canvas>
+  <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Text note"></textarea>
 </div>
 
-<dialog id="dlg"></dialog>
+<header id="topbar" aria-label="Board controls">
+  <div class="brand" aria-hidden="true">
+    <span class="logo"><svg class="ic"><use href="#i-pen"/></svg></span>
+    <span class="brand-name">Live Board</span>
+  </div>
+  <div id="status" class="status connecting" role="status" aria-live="polite">
+    <span class="dot"></span>
+    <span id="statusText">Connecting…</span>
+    <span id="statusExtra" class="status-extra"></span>
+  </div>
+  <div class="grow"></div>
+  <button id="undo" class="icon-btn teacher-only" type="button" title="Undo (Ctrl/⌘+Z)" aria-label="Undo" disabled><svg class="ic"><use href="#i-undo"/></svg></button>
+  <button id="redo" class="icon-btn teacher-only" type="button" title="Redo (Ctrl/⌘+Shift+Z)" aria-label="Redo" disabled><svg class="ic"><use href="#i-redo"/></svg></button>
+  <button id="fit" class="icon-btn" type="button" title="Fit board to screen (0)" aria-label="Fit board to screen"><svg class="ic"><use href="#i-fit"/></svg></button>
+  <button id="fullscreen" class="icon-btn" type="button" title="Fullscreen (F)" aria-label="Enter fullscreen" aria-pressed="false"><svg class="ic"><use id="fsIcon" href="#i-expand"/></svg></button>
+  <div class="menu-wrap">
+    <button id="more" class="icon-btn" type="button" title="More options" aria-label="More options" aria-haspopup="menu" aria-expanded="false"><svg class="ic"><use href="#i-more"/></svg></button>
+    <div id="moreMenu" class="menu" role="menu" hidden>
+      <button type="button" role="menuitem" id="zoomIn"><svg class="ic"><use href="#i-zoom-in"/></svg><span>Zoom in</span><kbd>+</kbd></button>
+      <button type="button" role="menuitem" id="zoomOut"><svg class="ic"><use href="#i-zoom-out"/></svg><span>Zoom out</span><kbd>−</kbd></button>
+      <button type="button" role="menuitem" id="menuFit"><svg class="ic"><use href="#i-fit"/></svg><span>Fit to board</span><kbd>0</kbd></button>
+      <div class="menu-sep"></div>
+      <button type="button" role="menuitem" id="save"><svg class="ic"><use href="#i-download"/></svg><span>Download PNG</span></button>
+      <button type="button" role="menuitem" id="clear" class="teacher-only danger"><svg class="ic"><use href="#i-trash"/></svg><span>Clear board</span></button>
+      <div class="menu-sep"></div>
+      <button type="button" role="menuitem" id="helpBtn"><svg class="ic"><use href="#i-help"/></svg><span>Gestures &amp; shortcuts</span></button>
+    </div>
+  </div>
+  <button id="teach" class="teach-btn" type="button" title="Enter teacher mode" aria-label="Enter teacher mode">
+    <svg class="ic"><use id="teachIcon" href="#i-lock"/></svg>
+    <span id="teachLabel" class="teach-label">Teach</span>
+  </button>
+</header>
 
-<script>
-const $ = id => document.getElementById(id);
-const stage=$('stage'), bg=$('bg'), ink=$('ink'), bx=bg.getContext('2d'), cx=ink.getContext('2d'), editor=$('editor');
-let isViewer=true;
-const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+<button id="followBtn" class="follow-pill" type="button" hidden>
+  <svg class="ic"><use href="#i-broadcast"/></svg>
+  <span>Follow teacher</span>
+</button>
 
-/* ---------- state ---------- */
-const newPage=()=>innerHeight>innerWidth?{w:1000,h:1500,items:[]}:{w:1600,h:1000,items:[]};
-let pages=[newPage()], cur=0, draft=null;
-let tool='pen', color='#111111', mono=false;
-let view={s:1,x:0,y:0}, history=new WeakMap();
-const page=()=>pages[cur];
-const hist=()=>{ if(!history.has(page())) history.set(page(),{undo:[],redo:[]}); return history.get(page()); };
+<div id="dock" class="teacher-only" role="group" aria-label="Drawing tools">
+  <div class="style-row">
+    <div class="swatches" role="group" aria-label="Ink colour">
+      <button class="sw" type="button" data-color="#111827" style="--c:#111827" aria-label="Black" aria-pressed="false" title="Black"></button>
+      <button class="sw" type="button" data-color="#dc2626" style="--c:#dc2626" aria-label="Red" aria-pressed="false" title="Red"></button>
+      <button class="sw" type="button" data-color="#2563eb" style="--c:#2563eb" aria-label="Blue" aria-pressed="false" title="Blue"></button>
+      <button class="sw" type="button" data-color="#059669" style="--c:#059669" aria-label="Green" aria-pressed="false" title="Green"></button>
+      <label class="sw custom" id="customSw" title="Custom colour">
+        <input type="color" id="color" value="#111827" aria-label="Custom colour">
+        <svg class="ic"><use href="#i-plus"/></svg>
+      </label>
+    </div>
+    <span class="divider" aria-hidden="true"></span>
+    <div class="pop-wrap">
+      <button id="sizeBtn" class="pill-btn" type="button" title="Thickness / text size" aria-label="Thickness" aria-haspopup="true" aria-expanded="false">
+        <span id="sizeDot" class="size-dot"></span><span id="sizeNum">4</span>
+      </button>
+      <div id="sizePop" class="popover" hidden>
+        <div class="pop-title"><span>Thickness</span><output id="sizeOut">4</output></div>
+        <input type="range" id="size" min="1" max="30" value="4" step="1" aria-label="Thickness">
+        <div class="size-preview" aria-hidden="true"><span id="sizePreview"></span></div>
+      </div>
+    </div>
+    <button id="mono" class="pill-btn mono-btn" type="button" title="Monospace text (M)" aria-label="Monospace text" aria-pressed="false">Aa</button>
+  </div>
+  <div class="tool-row" role="toolbar" aria-label="Tools">
+    <button class="tool on" type="button" data-tool="pen" aria-label="Pen" aria-pressed="true" title="Pen (P)"><svg class="ic"><use href="#i-pen"/></svg><span>Pen</span></button>
+    <button class="tool" type="button" data-tool="marker" aria-label="Highlighter" aria-pressed="false" title="Highlighter (H)"><svg class="ic"><use href="#i-marker"/></svg><span>Marker</span></button>
+    <button class="tool" type="button" data-tool="eraser" aria-label="Eraser" aria-pressed="false" title="Eraser (E)"><svg class="ic"><use href="#i-eraser"/></svg><span>Eraser</span></button>
+    <button class="tool" type="button" data-tool="text" aria-label="Text" aria-pressed="false" title="Text (T)"><svg class="ic"><use href="#i-text"/></svg><span>Text</span></button>
+    <div class="pop-wrap">
+      <button id="shapeBtn" class="tool" type="button" aria-label="Shapes" aria-pressed="false" aria-haspopup="true" aria-expanded="false" title="Shapes (L, A, R, O)">
+        <svg class="ic"><use id="shapeIcon" href="#i-line"/></svg><span id="shapeLabel">Line</span>
+      </button>
+      <div id="shapePop" class="popover" hidden>
+        <button class="shape-opt" type="button" data-shape="line" aria-label="Line" title="Line (L)"><svg class="ic"><use href="#i-line"/></svg><span>Line</span></button>
+        <button class="shape-opt" type="button" data-shape="arrow" aria-label="Arrow" title="Arrow (A)"><svg class="ic"><use href="#i-arrow"/></svg><span>Arrow</span></button>
+        <button class="shape-opt" type="button" data-shape="rect" aria-label="Rectangle" title="Rectangle (R)"><svg class="ic"><use href="#i-rect"/></svg><span>Rect</span></button>
+        <button class="shape-opt" type="button" data-shape="ellipse" aria-label="Ellipse" title="Ellipse (O)"><svg class="ic"><use href="#i-ellipse"/></svg><span>Oval</span></button>
+      </div>
+    </div>
+    <button class="tool" type="button" data-tool="hand" aria-label="Move around" aria-pressed="false" title="Move around (V)"><svg class="ic"><use href="#i-hand"/></svg><span>Move</span></button>
+  </div>
+</div>
 
-let saved=null;
-try{ saved=JSON.parse(localStorage.getItem('livenote')); }catch(e){}
-let saveTimer;
-function persist(){
-  if(isViewer) return;
-  clearTimeout(saveTimer);
-  saveTimer=setTimeout(()=>{ try{localStorage.setItem('livenote',JSON.stringify({pages,cur}))}catch(e){} },400);
-}
+<button id="fsExit" type="button" title="Exit focus mode" aria-label="Exit focus mode" hidden><svg class="ic"><use href="#i-collapse"/></svg></button>
+<dialog id="dlg" aria-labelledby="dlgTitle"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
 
-/* ---------- drawing ---------- */
-let queued=false;
-function render(){ if(!queued){ queued=true; requestAnimationFrame(paint); } }
-function paint(){
-  queued=false;
-  const dpr=devicePixelRatio||1, W=stage.clientWidth, H=stage.clientHeight;
-  for(const c of [bg,ink]) if(c.width!==Math.round(W*dpr)||c.height!==Math.round(H*dpr)){ c.width=Math.round(W*dpr); c.height=Math.round(H*dpr); }
-  for(const g of [bx,cx]){ g.setTransform(1,0,0,1,0,0); g.clearRect(0,0,bg.width,bg.height); g.setTransform(dpr*view.s,0,0,dpr*view.s,dpr*view.x,dpr*view.y); }
-  const p=page();
-  bx.fillStyle='#fff'; bx.fillRect(0,0,p.w,p.h);
-  cx.save(); cx.beginPath(); cx.rect(0,0,p.w,p.h); cx.clip();
-  p.items.forEach(i=>drawItem(cx,i));
-  if(draft) drawItem(cx,draft);
-  cx.restore();
-  $('pageNo').textContent=(cur+1)+' / '+pages.length;
-}
-const fontOf=i=>i.size+'px '+(i.mono?'ui-monospace,Consolas,Menlo,monospace':'system-ui,sans-serif');
-function drawItem(g,i){
-  g.save();
-  g.lineCap=g.lineJoin='round';
-  g.strokeStyle=g.fillStyle=i.color; g.lineWidth=i.width;
-  if(i.type==='marker') g.globalAlpha=.35;
-  if(i.type==='eraser') g.globalCompositeOperation='destination-out';
-  if(i.pts){
-    const p=i.pts;
-    g.beginPath(); g.moveTo(p[0],p[1]);
-    if(p.length===2) g.lineTo(p[0]+.1,p[1]);
-    for(let k=2;k<p.length-2;k+=2) g.quadraticCurveTo(p[k],p[k+1],(p[k]+p[k+2])/2,(p[k+1]+p[k+3])/2);
-    if(p.length>2) g.lineTo(p[p.length-2],p[p.length-1]);
-    g.stroke();
-  }else if(i.type==='text'){
-    g.font=fontOf(i); g.textBaseline='top';
-    i.text.split('\n').forEach((t,n)=>g.fillText(t.replace(/\t/g,'    '),i.x,i.y+n*i.size*1.3+i.size*.15));
-  }else{
-    const {x1,y1,x2,y2}=i;
-    g.beginPath();
-    if(i.type==='rect') g.rect(x1,y1,x2-x1,y2-y1);
-    else if(i.type==='ellipse') g.ellipse((x1+x2)/2,(y1+y2)/2,Math.abs(x2-x1)/2,Math.abs(y2-y1)/2,0,0,Math.PI*2);
-    else{
-      g.moveTo(x1,y1); g.lineTo(x2,y2);
-      if(i.type==='arrow'){
-        const a=Math.atan2(y2-y1,x2-x1), h=12+i.width*2;
-        for(const d of [-.5,.5]){ g.moveTo(x2,y2); g.lineTo(x2-h*Math.cos(a+d),y2-h*Math.sin(a+d)); }
-      }
-    }
-    g.stroke();
-  }
-  g.restore();
-}
-function fit(){
-  const p=page(), W=stage.clientWidth, H=stage.clientHeight;
-  view.s=Math.min((W-16)/p.w,(H-16)/p.h);
-  view.x=(W-p.w*view.s)/2; view.y=(H-p.h*view.s)/2;
-  render();
-}
-function zoomAt(px,py,f){
-  const s=Math.min(6,Math.max(.1,view.s*f)); f=s/view.s;
-  view.x=px-(px-view.x)*f; view.y=py-(py-view.y)*f; view.s=s; render();
-}
-
-/* ---------- editing ---------- */
-function changePage(fn){
-  const h=hist(); h.undo.push(page().items.slice()); if(h.undo.length>100) h.undo.shift(); h.redo=[];
-  fn(page().items); persist(); render();
-}
-function commit(item){
-  changePage(items=>items.push(item));
-  draft=null;
-  send({t:'add',p:cur,item});
-}
-function stepHistory(from,to){
-  finishText();
-  const h=hist(); if(!h[from].length) return;
-  h[to].push(page().items); page().items=h[from].pop();
-  send({t:'items',p:cur,items:page().items}); persist(); render();
-}
-function goPage(n){
-  finishText(); if(n<0||n>=pages.length) return;
-  cur=n; draft=null; send({t:'page',cur}); persist(); fit();
-}
-
-let textItem=null;
-function startText(x,y){
-  finishText();
-  textItem={id:uid(),type:'text',x,y,color,size:20+ +$('size').value*4,mono,text:''};
-  editor.value=''; editor.style.display='block'; placeEditor();
-  setTimeout(()=>editor.focus(),0);
-}
-function placeEditor(){
-  if(!textItem) return;
-  const i=textItem, lines=i.text.split('\n');
-  cx.font=fontOf(i);
-  const w=Math.max(i.size*6,...lines.map(t=>cx.measureText(t.replace(/\t/g,'    ')).width+i.size));
-  Object.assign(editor.style,{left:view.x+i.x*view.s+'px',top:view.y+i.y*view.s+'px',font:fontOf(i),lineHeight:'1.3',color:'transparent',caretColor:i.color,
-    width:w+'px',height:lines.length*i.size*1.3+4+'px',transform:'scale('+view.s+')',tabSize:4});
-}
-function finishText(){
-  if(!textItem) return;
-  const i=textItem; textItem=null; editor.style.display='none'; editor.blur();
-  if(i.text.trim()) commit(i); else { draft=null; send({t:'draft',p:cur,item:null}); render(); }
-}
-editor.addEventListener('input',()=>{ textItem.text=editor.value; draft=textItem; placeEditor(); send({t:'draft',p:cur,item:textItem}); render(); });
-editor.addEventListener('keydown',e=>{
-  if(e.key==='Escape'||(e.key==='Enter'&&(e.ctrlKey||e.metaKey))){ e.preventDefault(); finishText(); }
-  if(e.key==='Tab'){ e.preventDefault(); editor.setRangeText('    ',editor.selectionStart,editor.selectionEnd,'end'); editor.dispatchEvent(new Event('input')); }
-});
-
-/* ---------- pointer: mouse, touch, stylus ---------- */
-const pointers=new Map(); let drawing=null, pinch=null, pan=null, sent=0, lastSend=0;
-const local=e=>{ const r=stage.getBoundingClientRect(); return {x:e.clientX-r.left,y:e.clientY-r.top}; };
-const world=p=>({x:Math.round((p.x-view.x)/view.s*10)/10,y:Math.round((p.y-view.y)/view.s*10)/10});
-const two=()=>{ const [a,b]=[...pointers.values()]; return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)||1}; };
-
-ink.addEventListener('pointerdown',e=>{
-  e.preventDefault(); ink.setPointerCapture(e.pointerId);
-  const p=local(e); pointers.set(e.pointerId,p);
-  if(pointers.size===2){
-    if(drawing){ drawing=null; draft=null; send({t:'draft',p:cur,item:null}); }
-    pan=null; pinch=two(); render(); return;
-  }
-  if(pointers.size>2) return;
-  if(isViewer||tool==='hand'||e.button===1){ pan=p; return; }
-  if(e.button!==0) return;
-  const w=world(p);
-  if(tool==='text'){ startText(w.x,w.y); return; }
-  finishText();
-  const size=+$('size').value;
-  drawing={id:uid(),type:tool,color,width:tool==='eraser'?size*5:tool==='marker'?size*4:size};
-  if(['pen','marker','eraser'].includes(tool)) drawing.pts=[w.x,w.y];
-  else Object.assign(drawing,{x1:w.x,y1:w.y,x2:w.x,y2:w.y});
-  draft=drawing; sent=drawing.pts?drawing.pts.length:0;
-  send({t:'draft',p:cur,item:drawing}); render();
-});
-ink.addEventListener('pointermove',e=>{
-  if(!pointers.has(e.pointerId)) return;
-  const p=local(e); pointers.set(e.pointerId,p);
-  if(pinch&&pointers.size>=2){
-    const n=two(); view.x+=n.x-pinch.x; view.y+=n.y-pinch.y; zoomAt(n.x,n.y,n.d/pinch.d); pinch=n; placeEditor(); return;
-  }
-  if(pan){ view.x+=p.x-pan.x; view.y+=p.y-pan.y; pan=p; placeEditor(); render(); return; }
-  if(!drawing) return;
-  const w=world(p);
-  if(drawing.pts) drawing.pts.push(w.x,w.y); else { drawing.x2=w.x; drawing.y2=w.y; }
-  if(Date.now()-lastSend>50) flush();
-  render();
-});
-function flush(){
-  lastSend=Date.now();
-  if(drawing.pts){ send({t:'pts',id:drawing.id,pts:drawing.pts.slice(sent)}); sent=drawing.pts.length; }
-  else send({t:'draft',p:cur,item:drawing});
-}
-function up(e){
-  if(!pointers.delete(e.pointerId)) return;
-  if(pointers.size<2) pinch=null;
-  pan=null;
-  if(drawing){ const d=drawing; drawing=null; commit(d); }
-}
-ink.addEventListener('pointerup',up);
-ink.addEventListener('pointercancel',up);
-stage.addEventListener('wheel',e=>{
-  e.preventDefault(); const p=local(e);
-  if(e.ctrlKey||e.metaKey) zoomAt(p.x,p.y,Math.exp(-e.deltaY*.01));
-  else { view.x-=e.deltaX; view.y-=e.deltaY; render(); }
-  placeEditor();
-},{passive:false});
-
-/* ---------- toolbar ---------- */
-function setTool(t){ finishText(); tool=t; document.querySelectorAll('[data-tool]').forEach(b=>b.classList.toggle('on',b.dataset.tool===t)); }
-function setColor(c){ color=c; $('color').value=c; document.querySelectorAll('.sw').forEach(b=>b.classList.toggle('on',b.dataset.color===c)); }
-document.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>setTool(b.dataset.tool));
-document.querySelectorAll('.sw').forEach(b=>b.onclick=()=>setColor(b.dataset.color));
-$('color').oninput=e=>setColor(e.target.value);
-$('mono').onclick=()=>{ mono=!mono; $('mono').classList.toggle('on',mono); };
-$('undo').onclick=()=>stepHistory('undo','redo');
-$('redo').onclick=()=>stepHistory('redo','undo');
-$('clear').onclick=()=>{ finishText(); if(page().items.length&&confirm('Clear this page?')){ changePage(a=>a.length=0); send({t:'items',p:cur,items:[]}); } };
-$('prev').onclick=()=>goPage(cur-1);
-$('next').onclick=()=>goPage(cur+1);
-$('add').onclick=()=>{ finishText(); pages.push(newPage()); cur=pages.length-1; send(snapshot()); persist(); fit(); };
-$('fit').onclick=()=>{ fit(); placeEditor(); };
-$('save').onclick=()=>{
-  finishText();
-  const p=page(), layer=document.createElement('canvas'), out=document.createElement('canvas');
-  layer.width=out.width=p.w; layer.height=out.height=p.h;
-  p.items.forEach(i=>drawItem(layer.getContext('2d'),i));
-  const g=out.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,p.w,p.h); g.drawImage(layer,0,0);
-  const a=document.createElement('a'); a.download='notes-page-'+(cur+1)+'.png'; a.href=out.toDataURL('image/png'); a.click();
-};
-addEventListener('keydown',e=>{
-  if(isViewer||textItem||$('dlg').open) return;
-  const k=e.key.toLowerCase();
-  if(e.ctrlKey||e.metaKey){
-    if(k==='z'){ e.preventDefault(); e.shiftKey?$('redo').click():$('undo').click(); }
-    if(k==='y'){ e.preventDefault(); $('redo').click(); }
-    return;
-  }
-  const map={p:'pen',h:'marker',e:'eraser',t:'text',l:'line',a:'arrow',r:'rect',o:'ellipse'};
-  if(map[k]){ e.preventDefault(); setTool(map[k]); }
-});
-
-/* ---------- broadcasting (WebSocket) ---------- */
-let ws=null, key='', wasTeacher=false, watching=0, got=false;
-try{ key=sessionStorage.getItem('livenote-key')||''; }catch(e){}
-const status=t=>$('status').textContent=t;
-const snapshot=()=>({t:'init',pages,cur,draft});
-function send(msg){ if(!isViewer&&ws&&ws.readyState===1) ws.send(JSON.stringify(msg)); }
-const showStatus=()=>status((isViewer?'🟢 Watching':'🔴 LIVE')+' · '+watching+' watching');
-function setRole(teacher){
-  if(!teacher){ drawing=null; textItem=null; editor.style.display='none'; }
-  isViewer=!teacher;
-  document.body.classList.toggle('viewer',isViewer);
-  $('teach').textContent=teacher?'Stop teaching':'🔒 Teacher';
-}
-function connect(){
-  if(location.protocol==='file:') return status('Open this through the server URL, not as a file');
-  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/ws');
-  ws.onopen=()=>{ if(key) ws.send(JSON.stringify({t:'auth',key})); };
-  ws.onmessage=e=>receive(JSON.parse(e.data));
-  ws.onclose=()=>{ status('Disconnected. Reconnecting…'); setTimeout(connect,1000); };
-}
-function load(m){
-  const moved=!got||m.cur!==cur; pages=m.pages; cur=m.cur; draft=m.draft||null; got=true; moved?fit():render();
-}
-function receive(m){
-  if(m.t==='init') return load(m);
-  if(m.t==='role'){
-    if(m.teacher){
-      const resume=wasTeacher;
-      setRole(true); wasTeacher=true;
-      try{ sessionStorage.setItem('livenote-key',key); }catch(e){}
-      /* after a dropped connection our copy is newest; after a server restart restore the saved copy */
-      if(resume) send(snapshot());
-      else if(m.empty&&saved&&saved.pages&&saved.pages.length){ load({pages:saved.pages,cur:Math.min(saved.cur||0,saved.pages.length-1)}); send(snapshot()); }
-      else if(m.empty){ pages=[newPage()]; cur=0; fit(); send(snapshot()); }
-      keepAwake();
-    }else{
-      setRole(false); wasTeacher=false; key='';
-      try{ sessionStorage.removeItem('livenote-key'); }catch(e){}
-      if(m.reason) alert(m.reason);
-    }
-    return showStatus();
-  }
-  if(m.t==='error'){ key=''; return alert(m.msg); }
-  if(m.t==='count'){ watching=m.n; return showStatus(); }
-  if(m.t==='page'){ cur=m.cur; draft=null; return fit(); }
-  if(m.t==='add'){ pages[m.p].items.push(m.item); draft=null; }
-  if(m.t==='items'){ pages[m.p].items=m.items; draft=null; }
-  if(m.t==='draft') draft=m.item;
-  if(m.t==='pts'&&draft&&draft.id===m.id) draft.pts.push(...m.pts);
-  render();
-}
-function dialog(html){ const d=$('dlg'); d.innerHTML=html; if(!d.open) d.showModal(); d.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>d.close()); return d; }
-$('teach').onclick=()=>{
-  if(!isViewer){ finishText(); ws.send(JSON.stringify({t:'leave'})); return; }
-  const d=dialog('<p>Teacher password</p><input id="pw" type="password" autocomplete="off"><div class="row"><button id="ok">Start</button><button data-close>Cancel</button></div>');
-  const go=()=>{ if(!ws||ws.readyState!==1) return alert('Not connected to the server yet.'); key=d.querySelector('#pw').value; ws.send(JSON.stringify({t:'auth',key})); d.close(); };
-  d.querySelector('#ok').onclick=go;
-  d.querySelector('#pw').onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); go(); } };
-};
-
-function keepAwake(){ navigator.wakeLock?.request('screen').catch(()=>{}); }
-document.addEventListener('visibilitychange',()=>{ if(!document.hidden) keepAwake(); });
-
-new ResizeObserver(()=>{ if(textItem) { placeEditor(); render(); } else fit(); }).observe(stage);
-setColor(color);
-connect();
-</script>
+<script src="/app.js"></script>
 </body>
 </html>
