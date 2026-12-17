@@ -1,4 +1,4 @@
-# Live Board — infinite whiteboard for teaching
+# Live Draw Board — infinite whiteboard for teaching
 
 A real-time, endless whiteboard. Open the link on your phone, enter teacher mode, and every
 student who opens the same link sees your writing and follows your view live.
