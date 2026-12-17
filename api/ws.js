@@ -9,8 +9,8 @@ const REDIS_URL = process.env.REDIS_URL || process.env.KV_URL;
 const INSTANCE = randomUUID();
 const BOARD = 'notepad:board', CHANNEL = 'notepad:events', WATCHERS = 'notepad:watchers';
 const STORE_VERSION = 3;
-const SAVE_TYPES = new Set(['init', 'add', 'items', 'view', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
-const ALLOWED = new Set(['init', 'add', 'items', 'draft', 'pts', 'view', 'leave', 'laser', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
+const SAVE_TYPES = new Set(['init', 'add', 'items', 'update', 'remove', 'view', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
+const ALLOWED = new Set(['init', 'add', 'items', 'update', 'remove', 'draft', 'pts', 'view', 'leave', 'laser', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
 
 const server = http.createServer((req, res) => {
   res.writeHead(426);
@@ -197,6 +197,32 @@ function apply(board, m) {
       b.draft = null;
       b.rev = nextRev(m.rev, b.rev);
     }
+  } else if (m.t === 'update') {
+    if (typeof m.id === 'string' && m.patch && typeof m.patch === 'object' && active) {
+      const idx = active.items.findIndex((it) => it && it.id === m.id);
+      if (idx >= 0 && active.items[idx] && active.items[idx].type === 'image') {
+        const curItem = active.items[idx];
+        const next = { ...curItem };
+        for (const k of ['x', 'y', 'w', 'h']) {
+          const v = Number(m.patch[k]);
+          if (Number.isFinite(v)) next[k] = k === 'w' || k === 'h' ? Math.min(20000, Math.max(1, v)) : v;
+        }
+        if (typeof m.patch.src === 'string' && m.patch.src.startsWith('data:image/') && m.patch.src.length < 3000000) {
+          next.src = m.patch.src;
+        }
+        active.items[idx] = next;
+        b.rev = nextRev(m.rev, b.rev);
+      }
+    }
+  } else if (m.t === 'remove') {
+    if (typeof m.id === 'string' && active) {
+      const idx = active.items.findIndex((it) => it && it.id === m.id);
+      if (idx >= 0 && active.items[idx] && active.items[idx].type === 'image') {
+        active.items.splice(idx, 1);
+        b.draft = null;
+        b.rev = nextRev(m.rev, b.rev);
+      }
+    }
   } else if (m.t === 'draft') {
     b.draft = m.item && typeof m.item === 'object' ? m.item : null;
   } else if (m.t === 'pts') {
@@ -262,6 +288,18 @@ function outgoing(board, m) {
   if (m.t === 'init') return { t: 'init', sheets: publicSheets(board), cur, view: active?.view || null, rev: board.rev };
   if (m.t === 'add') return { t: 'add', item: m.item, sheet: cur, rev: board.rev };
   if (m.t === 'items') return { t: 'items', items: active?.items || [], sheet: cur, rev: board.rev };
+  if (m.t === 'update') {
+    const patch = {};
+    if (m.patch && typeof m.patch === 'object') {
+      for (const k of ['x', 'y', 'w', 'h']) {
+        const v = Number(m.patch[k]);
+        if (Number.isFinite(v)) patch[k] = k === 'w' || k === 'h' ? Math.min(20000, Math.max(1, v)) : v;
+      }
+      if (typeof m.patch.src === 'string' && m.patch.src.startsWith('data:image/') && m.patch.src.length < 3000000) patch.src = m.patch.src;
+    }
+    return Object.keys(patch).length ? { t: 'update', id: m.id, patch, sheet: cur, rev: board.rev } : null;
+  }
+  if (m.t === 'remove') return { t: 'remove', id: m.id, sheet: cur, rev: board.rev };
   if (m.t === 'view') return active?.view ? { t: 'view', view: active.view, sheet: cur } : null;
   if (m.t === 'draft') return { t: 'draft', item: board.draft, sheet: cur };
   if (m.t === 'pts') return { t: 'pts', id: m.id, pts: m.pts, sheet: cur };

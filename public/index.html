@@ -266,6 +266,24 @@ body.focus-mode:not(.viewer) #sheetChip{top:calc(10px + env(safe-area-inset-top,
 .sheet-actions{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:4px}
 .sheet-actions .btn{height:38px;padding:0 12px;font-size:12.5px}
 .btn.danger{background:#fef2f2;color:var(--danger)}
+.img-bar{
+  position:fixed;z-index:31;left:50%;transform:translateX(-50%);
+  bottom:calc(126px + env(safe-area-inset-bottom,0px));
+  display:flex;align-items:center;gap:3px;padding:5px;
+  background:var(--glass);border:1px solid rgba(15,23,42,.1);border-radius:16px;
+  box-shadow:0 10px 30px rgba(15,23,42,.18),0 1px 2px rgba(15,23,42,.06);
+  -webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);
+}
+.img-bar button{
+  height:38px;padding:0 11px;border-radius:11px;display:inline-flex;align-items:center;gap:6px;
+  font-size:12.5px;font-weight:700;color:#334155;white-space:nowrap;transition:background .15s,transform .1s;
+}
+.img-bar button:hover{background:var(--soft)}
+.img-bar button:active{transform:scale(.95)}
+.img-bar button svg{width:17px;height:17px}
+.img-bar button.danger{color:var(--danger)}
+.img-bar button.danger:hover{background:#fef2f2}
+@media(max-width:350px){.img-bar button{padding:0 9px;font-size:12px}}
 .btn.danger:hover{background:#fee2e2}
 .btn:disabled{opacity:.4}
 
@@ -325,6 +343,7 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
   .icon-btn,.teach-btn{height:36px}
   .icon-btn{width:36px}
   #dock{bottom:calc(5px + env(safe-area-inset-bottom,0px));padding:5px 7px 6px;gap:3px;width:min(calc(100vw - 16px),420px)}
+  .img-bar{bottom:calc(100px + env(safe-area-inset-bottom,0px))}
   .tool{height:42px}
   .style-row{min-height:28px}
   .sw{width:27px;height:27px}
@@ -465,8 +484,14 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
     </div>
     <button class="tool" type="button" data-tool="laser" aria-label="Laser pointer" aria-pressed="false" title="Laser pointer — point live for students (S)"><svg class="ic"><use href="#i-laser"/></svg><span>Laser</span></button>
     <button class="tool" type="button" id="imageBtn" aria-label="Add image" title="Add image from your device (I)"><svg class="ic"><use href="#i-image"/></svg><span>Image</span></button>
-    <button class="tool" type="button" data-tool="hand" aria-label="Move around" aria-pressed="false" title="Move around (V)"><svg class="ic"><use href="#i-hand"/></svg><span>Move</span></button>
+    <button class="tool" type="button" data-tool="hand" aria-label="Move board or edit images" aria-pressed="false" title="Move board / edit images (V)"><svg class="ic"><use href="#i-hand"/></svg><span>Move</span></button>
   </div>
+</div>
+
+<div id="imgBar" class="img-bar teacher-only" role="toolbar" aria-label="Selected image options" hidden>
+  <button type="button" id="imgReplace" title="Replace image"><svg class="ic"><use href="#i-image"/></svg><span>Replace</span></button>
+  <button type="button" id="imgDelete" class="danger" title="Delete image (Del)"><svg class="ic"><use href="#i-trash"/></svg><span>Delete</span></button>
+  <button type="button" id="imgDone" title="Done (Esc)"><svg class="ic"><use href="#i-x"/></svg><span>Done</span></button>
 </div>
 
 <input type="file" id="imageInput" accept="image/*" multiple hidden>

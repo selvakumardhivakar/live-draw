@@ -278,9 +278,10 @@
     if (!i || !i.src) return null;
     const k = i.id || i.src;
     let img = imageCache.get(k);
-    if (!img) {
+    if (!img || img._src !== i.src) {
       img = new Image();
       img.decoding = 'async';
+      img._src = i.src;
       img.onload = () => render();
       img.onerror = () => {};
       img.src = i.src;
@@ -335,6 +336,7 @@
     if (draft) drawItem(cx, draft);
     cx.setTransform(d, 0, 0, d, 0, 0);
     drawLasers(cx, performance.now());
+    drawSelection(cx);
   }
   function drawItem(g, i) {
     if (!i || typeof i !== 'object') return;
@@ -435,6 +437,7 @@
   }
   function stepHistory(from, to) {
     finishText();
+    if (transform) finishImageTransform();
     if (drawing) { drawing = null; draft = null; send({ t: 'draft', item: null }); }
     if (!history[from].length) return;
     history[to].push(items.slice());
@@ -444,6 +447,7 @@
     send({ t: 'items', items, rev });
     persistLocal();
     render();
+    updateImageBar();
     updateHistoryButtons();
   }
 
@@ -586,6 +590,194 @@
     }
   }
 
+  /* ---------- image selection: move, resize, replace, delete ---------- */
+  let selectedId = null, transform = null, imagePickerMode = null;
+
+  function selectedItem() {
+    if (!selectedId) return null;
+    const it = items.find((x) => x && x.id === selectedId);
+    return it && it.type === 'image' ? it : null;
+  }
+  function updateImageBar() {
+    const sel = selectedItem();
+    if (!sel && !transform) selectedId = null;
+    const bar = $('imgBar');
+    if (bar) bar.hidden = !(!isViewer && sel);
+  }
+  function clearSelection() {
+    if (!selectedId && !transform) { updateImageBar(); return; }
+    if (transform) finishImageTransform();
+    selectedId = null;
+    updateImageBar();
+    render();
+  }
+  function selectionHandles(it) {
+    const a = toScreen(it.x, it.y), b = toScreen(it.x + it.w, it.y + it.h);
+    const l = Math.min(a.x, b.x), r = Math.max(a.x, b.x), t = Math.min(a.y, b.y), bt = Math.max(a.y, b.y);
+    return [
+      { key: 'nw', x: l - 4, y: t - 4, anchor: { x: it.x + it.w, y: it.y + it.h }, corner: { x: it.x, y: it.y } },
+      { key: 'ne', x: r + 4, y: t - 4, anchor: { x: it.x, y: it.y + it.h }, corner: { x: it.x + it.w, y: it.y } },
+      { key: 'sw', x: l - 4, y: bt + 4, anchor: { x: it.x + it.w, y: it.y }, corner: { x: it.x, y: it.y + it.h } },
+      { key: 'se', x: r + 4, y: bt + 4, anchor: { x: it.x, y: it.y }, corner: { x: it.x + it.w, y: it.y + it.h } },
+    ];
+  }
+  function hitImageHandle(p, it) {
+    let best = null, bestD = 22;
+    for (const h of selectionHandles(it)) {
+      const d = Math.hypot(p.x - h.x, p.y - h.y);
+      if (d <= bestD) { bestD = d; best = h; }
+    }
+    return best;
+  }
+  function imageAt(w) {
+    for (let k = items.length - 1; k >= 0; k--) {
+      const it = items[k];
+      if (!it || it.type !== 'image') continue;
+      if (w.x >= it.x && w.x <= it.x + it.w && w.y >= it.y && w.y <= it.y + it.h) return it;
+    }
+    return null;
+  }
+  function drawSelection(g) {
+    const it = !isViewer ? selectedItem() : null;
+    if (!it) return;
+    const a = toScreen(it.x, it.y), b = toScreen(it.x + it.w, it.y + it.h);
+    const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+    g.save();
+    g.strokeStyle = '#2563eb';
+    g.lineWidth = 1.5;
+    g.setLineDash([6, 4]);
+    g.strokeRect(x - 4, y - 4, w + 8, h + 8);
+    g.setLineDash([]);
+    for (const hd of selectionHandles(it)) {
+      g.beginPath();
+      g.arc(hd.x, hd.y, 7.5, 0, TAU);
+      g.fillStyle = '#ffffff';
+      g.fill();
+      g.strokeStyle = '#2563eb';
+      g.lineWidth = 2;
+      g.stroke();
+      g.beginPath();
+      g.arc(hd.x, hd.y, 2.2, 0, TAU);
+      g.fillStyle = '#2563eb';
+      g.fill();
+    }
+    g.restore();
+  }
+  function startImageInteraction(p, pointerId) {
+    if (isViewer) return false;
+    const w = toWorld(p.x, p.y);
+    const sel = selectedItem();
+    if (sel) {
+      const hd = hitImageHandle(p, sel);
+      if (hd) {
+        const v0 = { x: hd.corner.x - hd.anchor.x, y: hd.corner.y - hd.anchor.y };
+        transform = {
+          mode: 'resize', handle: hd.key, id: sel.id, pointerId, start: { ...sel }, anchor: hd.anchor, v0,
+          p0: w, lastSend: 0, sentKey: '', changed: false, lastPatch: null,
+        };
+        document.body.classList.add('dragging');
+        return true;
+      }
+    }
+    const hit = imageAt(w);
+    if (hit) {
+      selectedId = hit.id;
+      updateImageBar();
+      transform = {
+        mode: 'move', id: hit.id, pointerId, start: { ...hit },
+        offset: { x: w.x - hit.x, y: w.y - hit.y },
+        lastSend: 0, sentKey: '', changed: false, lastPatch: null,
+      };
+      document.body.classList.add('dragging');
+      render();
+      return true;
+    }
+    clearSelection();
+    return false;
+  }
+  function ensureTransformHistory() {
+    if (transform && !transform.changed) {
+      pushHistory();
+      transform.changed = true;
+    }
+  }
+  function sendTransformPatch(patch) {
+    if (!transform) return;
+    const key = JSON.stringify(patch);
+    if (key === transform.sentKey) return;
+    transform.sentKey = key;
+    transform.lastPatch = patch;
+    bumpRev();
+    send({ t: 'update', id: transform.id, patch, rev });
+  }
+  function updateImageTransform(w) {
+    if (!transform) return;
+    const idx = items.findIndex((it) => it && it.id === transform.id);
+    if (idx < 0) return;
+    let patch;
+    if (transform.mode === 'move') {
+      patch = {
+        x: Math.round((w.x - transform.offset.x) * 10) / 10,
+        y: Math.round((w.y - transform.offset.y) * 10) / 10,
+      };
+    } else {
+      const st = transform.start, v0 = transform.v0;
+      const len2 = v0.x * v0.x + v0.y * v0.y || 1;
+      const delta = (w.x - transform.p0.x) * v0.x + (w.y - transform.p0.y) * v0.y;
+      const minScale = Math.max(24 / Math.max(st.w, 1), 24 / Math.max(st.h, 1));
+      const scale = clamp(1 + delta / len2, minScale, 30);
+      const nw = Math.round(st.w * scale * 10) / 10, nh = Math.round(st.h * scale * 10) / 10;
+      const anchor = transform.anchor;
+      const hkey = transform.handle || '';
+      const x = (hkey.includes('w')) ? anchor.x - nw : anchor.x;
+      const y = (hkey.includes('n')) ? anchor.y - nh : anchor.y;
+      patch = { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, w: nw, h: nh };
+    }
+    ensureTransformHistory();
+    const next = { ...items[idx], ...patch };
+    if (items[idx].x === next.x && items[idx].y === next.y && items[idx].w === next.w && items[idx].h === next.h) return;
+    items[idx] = next;
+    transform.lastPatch = patch;
+    const now = performance.now();
+    if (now - transform.lastSend > 35) {
+      transform.lastSend = now;
+      sendTransformPatch(patch);
+    }
+    render();
+  }
+  function finishImageTransform() {
+    if (!transform) return;
+    const t = transform;
+    transform = null;
+    if (t.lastPatch && t.changed) {
+      const old = t.sentKey;
+      const key = JSON.stringify(t.lastPatch);
+      if (key !== old) {
+        bumpRev();
+        send({ t: 'update', id: t.id, patch: t.lastPatch, rev });
+      }
+      persistLocal();
+    }
+    render();
+  }
+  function deleteSelectedImage() {
+    const it = selectedItem();
+    if (!it || isViewer) return;
+    if (transform) finishImageTransform();
+    pushHistory();
+    const idx = items.findIndex((x) => x && x.id === it.id);
+    if (idx >= 0) items.splice(idx, 1);
+    selectedId = null;
+    draft = null;
+    bumpRev();
+    send({ t: 'remove', id: it.id, rev });
+    persistLocal();
+    updateImageBar();
+    updateSheetUI();
+    render();
+    toast('Image deleted');
+  }
+
   /* ---------- pointer input: one finger draws, two fingers pan + pinch zoom ---------- */
   const pointers = new Map();
   let drawing = null, pinch = null, pan = null, sent = 0, lastSend = 0;
@@ -615,6 +807,7 @@
 
     if (pointers.size === 2) {
       endLaser();
+      if (transform) finishImageTransform();
       if (drawing) {
         drawing = null; draft = null;
         if (!isViewer) send({ t: 'draft', item: null });
@@ -627,7 +820,13 @@
     }
     if (pointers.size > 2) return;
 
-    if (isViewer || tool === 'hand' || e.button === 1) {
+    if (isViewer || e.button === 1) {
+      pan = { x: p.x, y: p.y };
+      document.body.classList.add('dragging');
+      return;
+    }
+    if (tool === 'hand') {
+      if (e.button === 0 && startImageInteraction(p, e.pointerId)) return;
       pan = { x: p.x, y: p.y };
       document.body.classList.add('dragging');
       return;
@@ -679,6 +878,10 @@
       setCamera({ x: pinch.w.x - (mid.x - W_() / 2) / s, y: pinch.w.y - (mid.y - H_() / 2) / s, s }, { local: true });
       return;
     }
+    if (transform && transform.pointerId === e.pointerId) {
+      updateImageTransform(toWorld(p.x, p.y));
+      return;
+    }
     if (pan) {
       const dx = p.x - pan.x, dy = p.y - pan.y;
       if (dx || dy) {
@@ -717,6 +920,7 @@
   function pointerUp(e) {
     if (!pointers.delete(e.pointerId)) return;
     if (laserStroke && laserStroke.pointerId === e.pointerId) endLaser();
+    if (transform && transform.pointerId === e.pointerId) finishImageTransform();
     if (pointers.size < 2) pinch = null;
     if (pointers.size === 0) {
       pan = null;
@@ -762,6 +966,7 @@
   }
   function setTool(t) {
     finishText();
+    if (t !== 'hand') clearSelection();
     if (t !== 'laser') endLaser();
     if (SHAPES.includes(t)) lastShape = t;
     tool = t;
@@ -890,6 +1095,7 @@
   }
   function stopDraftForSheetChange() {
     finishText();
+    clearSelection();
     endLaser();
     if (drawing) { drawing = null; draft = null; if (!isViewer) send({ t: 'draft', item: null }); }
     if (viewTimer) { clearTimeout(viewTimer); viewTimer = 0; cameraMoved = false; }
@@ -1038,6 +1244,7 @@
     const s = activeSheet();
     if (!items.length) { toast('This sheet is already empty'); return; }
     if (confirm('Clear everything on "' + s.name + '" for everyone? You can undo this.')) {
+      clearSelection();
       changeItems((a) => { a.length = 0; });
       updateSheetUI();
       toast('Sheet cleared — tap Undo to bring it back');
@@ -1084,15 +1291,20 @@
   }
 
   /* ---------- image uploads ---------- */
-  function openImagePicker() {
+  function openImagePicker(mode) {
     closePopovers();
     if (isViewer) return;
+    if (mode === 'replace' && !selectedItem()) return;
+    imagePickerMode = mode === 'replace' ? 'replace' : 'add';
     finishText();
     $('imageInput').value = '';
     $('imageInput').click();
   }
-  $('imageBtn').onclick = openImagePicker;
-  $('addImage').onclick = openImagePicker;
+  $('imageBtn').onclick = () => openImagePicker('add');
+  $('addImage').onclick = () => openImagePicker('add');
+  $('imgReplace').onclick = () => openImagePicker('replace');
+  $('imgDelete').onclick = deleteSelectedImage;
+  $('imgDone').onclick = clearSelection;
 
   function loadImageFromFile(file) {
     return new Promise((resolve, reject) => {
@@ -1147,13 +1359,44 @@
         added++;
       } catch (e) {}
     }
-    if (added) toast(added === 1 ? 'Image added to the board' : added + ' images added to the board');
+    if (added) toast(added === 1 ? 'Image added — use Move to drag or resize it' : added + ' images added to the board');
     else toast('Could not add that image', true);
+  }
+  async function replaceSelectedImage(file) {
+    const it = selectedItem();
+    if (!it || isViewer) return;
+    if (!file || !/^image\//.test(file.type)) { toast('Choose an image file', true); return; }
+    try {
+      const data = await prepareImage(file);
+      const cur = selectedItem();
+      if (!cur || cur.id !== it.id || !data || !data.src) return;
+      const k = Math.min(cur.w / data.w, cur.h / data.h);
+      const nw = Math.max(1, Math.round(data.w * k * 10) / 10);
+      const nh = Math.max(1, Math.round(data.h * k * 10) / 10);
+      const x = Math.round((cur.x + (cur.w - nw) / 2) * 10) / 10;
+      const y = Math.round((cur.y + (cur.h - nh) / 2) * 10) / 10;
+      const idx = items.findIndex((x2) => x2 && x2.id === cur.id);
+      if (idx < 0) return;
+      pushHistory();
+      items[idx] = { ...items[idx], src: data.src, x, y, w: nw, h: nh };
+      draft = null;
+      bumpRev();
+      send({ t: 'update', id: cur.id, patch: { src: data.src, x, y, w: nw, h: nh }, rev });
+      persistLocal();
+      render();
+      toast('Image replaced');
+    } catch (e) {
+      toast('Could not replace that image', true);
+    }
   }
   $('imageInput').addEventListener('change', (e) => {
     const files = e.target.files ? [...e.target.files] : [];
+    const mode = imagePickerMode;
+    imagePickerMode = null;
     e.target.value = '';
-    if (files.length) addImageFiles(files);
+    if (!files.length) return;
+    if (mode === 'replace') replaceSelectedImage(files[0]);
+    else addImageFiles(files);
   });
 
   function exportPNG() {
@@ -1204,7 +1447,8 @@
       '<div class="help-row"><span>Draw or write</span><kbd>1 finger</kbd></div>' +
       '<div class="help-row"><span>Move around the board</span><kbd>2 fingers</kbd></div>' +
       '<div class="help-row"><span>Zoom in / out</span><kbd>Pinch</kbd></div>' +
-      '<div class="help-row"><span>Move with one finger</span><kbd>Move tool</kbd></div>' +
+      '<div class="help-row"><span>Move board / select image</span><kbd>Move tool</kbd></div>' +
+      '<div class="help-row"><span>Resize selected image</span><kbd>Corner handles</kbd></div>' +
       '</div><div class="help-h">Mouse &amp; trackpad</div><div class="help-list">' +
       '<div class="help-row"><span>Pan the board</span><kbd>Scroll / wheel</kbd></div>' +
       '<div class="help-row"><span>Zoom</span><kbd>Ctrl / ⌘ + wheel</kbd></div>' +
@@ -1272,7 +1516,7 @@
   /* ---------- keyboard ---------- */
   addEventListener('keydown', (e) => {
     if ($('dlg').open) return;
-    if (e.key === 'Escape') { closePopovers(); return; }
+    if (e.key === 'Escape') { closePopovers(); if (selectedId) { e.preventDefault(); clearSelection(); } return; }
     if (textItem) return;
     const ae = document.activeElement;
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
@@ -1290,8 +1534,9 @@
     if (k === '+' || k === '=') { e.preventDefault(); zoomBy(1.25); return; }
     if (k === '-' || k === '_') { e.preventDefault(); zoomBy(0.8); return; }
     if (isViewer) return;
+    if ((k === 'delete' || k === 'backspace') && selectedId) { e.preventDefault(); deleteSelectedImage(); return; }
     if (SHORT_TOOL[k]) { e.preventDefault(); setTool(SHORT_TOOL[k]); return; }
-    if (k === 'i') { e.preventDefault(); openImagePicker(); return; }
+    if (k === 'i') { e.preventDefault(); openImagePicker('add'); return; }
     if (k === '[' || k === ']') { e.preventDefault(); cycleSheet(k === ']' ? 1 : -1); return; }
     if (k === 'm') { e.preventDefault(); $('mono').click(); }
   });
@@ -1335,6 +1580,7 @@
   function setRole(teacher) {
     if (!teacher) {
       endLaser();
+      clearSelection();
       drawing = null; draft = null; pinch = null; pan = null; pointers.clear();
       if (textItem) { textItem = null; editor.style.display = 'none'; editor.blur(); }
       document.body.classList.remove('dragging');
@@ -1366,6 +1612,9 @@
     setItems(active.items);
     rev = Number.isFinite(Number(m.rev)) ? Number(m.rev) : 0;
     draft = null;
+    selectedId = null;
+    transform = null;
+    updateImageBar();
     history = { undo: [], redo: [] };
     sheetHistories.clear();
     gotInit = true;
@@ -1516,6 +1765,34 @@
           if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
           updateSheetUI();
           render();
+        }
+        break;
+      case 'update':
+        if (isViewer && (!m.sheet || m.sheet === cur) && typeof m.id === 'string' && m.patch && typeof m.patch === 'object') {
+          const idx = items.findIndex((it) => it && it.id === m.id);
+          if (idx >= 0) {
+            const next = { ...items[idx] };
+            for (const k of ['x', 'y', 'w', 'h']) {
+              const v = Number(m.patch[k]);
+              if (Number.isFinite(v)) next[k] = k === 'w' || k === 'h' ? Math.min(20000, Math.max(1, v)) : v;
+            }
+            if (typeof m.patch.src === 'string' && m.patch.src.startsWith('data:image/')) next.src = m.patch.src;
+            items[idx] = next;
+            if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+            render();
+          }
+        }
+        break;
+      case 'remove':
+        if (isViewer && (!m.sheet || m.sheet === cur) && typeof m.id === 'string') {
+          const idx = items.findIndex((it) => it && it.id === m.id);
+          if (idx >= 0) {
+            items.splice(idx, 1);
+            draft = null;
+            if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
+            updateSheetUI();
+            render();
+          }
         }
         break;
       case 'draft':
