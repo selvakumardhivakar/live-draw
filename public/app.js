@@ -447,21 +447,43 @@
     send({ t: 'items', items, rev });
     persistLocal();
     render();
-    updateImageBar();
+    updateSelectionBars();
     updateHistoryButtons();
   }
 
   /* ---------- text tool ---------- */
-  let textItem = null;
+  let textItem = null, textEdit = null;
+  function showTextEditor() {
+    editor.style.display = 'block';
+    editor.style.color = 'transparent';
+    editor.style.caretColor = textItem.color;
+    placeEditor();
+    setTimeout(() => {
+      try { editor.focus({ preventScroll: true }); } catch (e) { editor.focus(); }
+      if (!textEdit || textEdit.isNew) return;
+      try { const n = editor.value.length; editor.setSelectionRange(n, n); } catch (e) {}
+    }, 0);
+  }
   function startText(x, y) {
     finishText();
     textItem = { id: uid(), type: 'text', x, y, color, size: 14 + strokeSize * 3, mono, text: '' };
+    textEdit = { id: textItem.id, isNew: true, changed: false, original: null, reselect: false };
     editor.value = '';
-    editor.style.display = 'block';
-    editor.style.color = 'transparent';
-    editor.style.caretColor = color;
-    placeEditor();
-    setTimeout(() => { try { editor.focus({ preventScroll: true }); } catch (e) { editor.focus(); } }, 0);
+    showTextEditor();
+  }
+  function editTextItem(hit, reselect) {
+    if (!hit || hit.type !== 'text' || isViewer) return;
+    finishText();
+    const idx = items.findIndex((it) => it && it.id === hit.id);
+    if (idx < 0) return;
+    const cur = items[idx];
+    if (reselect) { selectedId = null; selectedTextId = null; updateSelectionBars(); }
+    textEdit = { id: cur.id, isNew: false, changed: false, original: { ...cur }, reselect: !!reselect };
+    textItem = { ...cur };
+    draft = null;
+    editor.value = textItem.text || '';
+    showTextEditor();
+    render();
   }
   function placeEditor() {
     if (!textItem) return;
@@ -478,10 +500,33 @@
   }
   function finishText() {
     if (!textItem) return;
-    const i = textItem;
+    const i = textItem, te = textEdit;
     textItem = null;
+    textEdit = null;
     editor.style.display = 'none';
     editor.blur();
+    if (te && !te.isNew) {
+      const idx = items.findIndex((it) => it && it.id === te.id);
+      if (!i.text.trim()) {
+        if (idx >= 0) {
+          if (!te.changed) { pushHistory(); te.changed = true; }
+          items.splice(idx, 1);
+          draft = null;
+          bumpRev();
+          send({ t: 'remove', id: te.id, rev });
+          persistLocal();
+          updateSheetUI();
+          render();
+        }
+        if (selectedTextId === te.id) selectedTextId = null;
+      } else {
+        if (te.reselect && idx >= 0) selectedTextId = te.id;
+        if (te.changed) { persistLocal(); updateSheetUI(); }
+        render();
+      }
+      updateSelectionBars();
+      return;
+    }
     if (i.text.trim()) {
       draft = null;
       commit(i);
@@ -494,8 +539,26 @@
   editor.addEventListener('input', () => {
     if (!textItem) return;
     textItem.text = editor.value;
-    draft = textItem;
     placeEditor();
+    if (textEdit && !textEdit.isNew) {
+      const idx = items.findIndex((it) => it && it.id === textEdit.id);
+      if (idx < 0) return;
+      if (!textEdit.changed) { pushHistory(); textEdit.changed = true; }
+      draft = null;
+      items[idx] = {
+        ...items[idx], text: textItem.text, color: textItem.color, size: textItem.size,
+        mono: textItem.mono, x: textItem.x, y: textItem.y,
+      };
+      bumpRev();
+      send({
+        t: 'update', id: textItem.id, rev,
+        patch: { text: textItem.text, color: textItem.color, size: textItem.size, mono: textItem.mono, x: textItem.x, y: textItem.y },
+      });
+      persistLocal();
+      render();
+      return;
+    }
+    draft = textItem;
     send({ t: 'draft', item: textItem });
     render();
   });
@@ -590,26 +653,42 @@
     }
   }
 
-  /* ---------- image selection: move, resize, replace, delete ---------- */
-  let selectedId = null, transform = null, imagePickerMode = null;
+  /* ---------- selection: move/resize images, move/edit/duplicate/delete text ---------- */
+  let selectedId = null, selectedTextId = null, transform = null, imagePickerMode = null;
 
   function selectedItem() {
     if (!selectedId) return null;
     const it = items.find((x) => x && x.id === selectedId);
     return it && it.type === 'image' ? it : null;
   }
-  function updateImageBar() {
-    const sel = selectedItem();
-    if (!sel && !transform) selectedId = null;
-    const bar = $('imgBar');
-    if (bar) bar.hidden = !(!isViewer && sel);
+  function selectedText() {
+    if (!selectedTextId) return null;
+    const it = items.find((x) => x && x.id === selectedTextId);
+    return it && it.type === 'text' ? it : null;
+  }
+  function updateSelectionBars() {
+    const img = selectedItem(), txt = selectedText();
+    if (!img && !transform) selectedId = null;
+    if (!txt) selectedTextId = null;
+    const ib = $('imgBar'), tb = $('textBar');
+    if (ib) ib.hidden = !(!isViewer && img);
+    if (tb) tb.hidden = !(!isViewer && txt);
   }
   function clearSelection() {
-    if (!selectedId && !transform) { updateImageBar(); return; }
+    if (!selectedId && !selectedTextId && !transform) { updateSelectionBars(); return; }
     if (transform) finishImageTransform();
     selectedId = null;
-    updateImageBar();
+    selectedTextId = null;
+    updateSelectionBars();
     render();
+  }
+  function textBox(it) {
+    const size = it.size || 24;
+    measureCtx.font = fontOf(it);
+    const lines = String(it.text || '').split('\n');
+    let w = size * 0.6;
+    for (const t of lines) w = Math.max(w, measureCtx.measureText(t.replace(/\t/g, '    ')).width);
+    return { x: it.x, y: it.y, w: w + size * 0.15, h: lines.length * size * 1.3 + size * 0.2 };
   }
   function selectionHandles(it) {
     const a = toScreen(it.x, it.y), b = toScreen(it.x + it.w, it.y + it.h);
@@ -629,39 +708,58 @@
     }
     return best;
   }
-  function imageAt(w) {
+  function itemAt(w) {
+    const pad = 10 / cam.s;
     for (let k = items.length - 1; k >= 0; k--) {
       const it = items[k];
-      if (!it || it.type !== 'image') continue;
-      if (w.x >= it.x && w.x <= it.x + it.w && w.y >= it.y && w.y <= it.y + it.h) return it;
+      if (!it) continue;
+      if (it.type === 'image') {
+        if (w.x >= it.x && w.x <= it.x + it.w && w.y >= it.y && w.y <= it.y + it.h) return it;
+      } else if (it.type === 'text') {
+        const b = textBox(it);
+        if (w.x >= b.x - pad && w.x <= b.x + b.w + pad && w.y >= b.y - pad && w.y <= b.y + b.h + pad) return it;
+      }
     }
     return null;
   }
   function drawSelection(g) {
-    const it = !isViewer ? selectedItem() : null;
-    if (!it) return;
-    const a = toScreen(it.x, it.y), b = toScreen(it.x + it.w, it.y + it.h);
-    const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
-    g.save();
-    g.strokeStyle = '#2563eb';
-    g.lineWidth = 1.5;
-    g.setLineDash([6, 4]);
-    g.strokeRect(x - 4, y - 4, w + 8, h + 8);
-    g.setLineDash([]);
-    for (const hd of selectionHandles(it)) {
-      g.beginPath();
-      g.arc(hd.x, hd.y, 7.5, 0, TAU);
-      g.fillStyle = '#ffffff';
-      g.fill();
+    if (isViewer) return;
+    const it = selectedItem();
+    if (it) {
+      const a = toScreen(it.x, it.y), b = toScreen(it.x + it.w, it.y + it.h);
+      const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+      g.save();
       g.strokeStyle = '#2563eb';
-      g.lineWidth = 2;
-      g.stroke();
-      g.beginPath();
-      g.arc(hd.x, hd.y, 2.2, 0, TAU);
-      g.fillStyle = '#2563eb';
-      g.fill();
+      g.lineWidth = 1.5;
+      g.setLineDash([6, 4]);
+      g.strokeRect(x - 4, y - 4, w + 8, h + 8);
+      g.setLineDash([]);
+      for (const hd of selectionHandles(it)) {
+        g.beginPath();
+        g.arc(hd.x, hd.y, 7.5, 0, TAU);
+        g.fillStyle = '#ffffff';
+        g.fill();
+        g.strokeStyle = '#2563eb';
+        g.lineWidth = 2;
+        g.stroke();
+        g.beginPath();
+        g.arc(hd.x, hd.y, 2.2, 0, TAU);
+        g.fillStyle = '#2563eb';
+        g.fill();
+      }
+      g.restore();
     }
-    g.restore();
+    const txt = selectedText();
+    if (txt) {
+      const b = textBox(txt), a = toScreen(b.x, b.y), c = toScreen(b.x + b.w, b.y + b.h);
+      const x = Math.min(a.x, c.x), y = Math.min(a.y, c.y), w = Math.abs(c.x - a.x), h = Math.abs(c.y - a.y);
+      g.save();
+      g.strokeStyle = '#2563eb';
+      g.lineWidth = 1.5;
+      g.setLineDash([6, 4]);
+      g.strokeRect(x - 6, y - 6, w + 12, h + 12);
+      g.restore();
+    }
   }
   function startImageInteraction(p, pointerId) {
     if (isViewer) return false;
@@ -679,12 +777,13 @@
         return true;
       }
     }
-    const hit = imageAt(w);
-    if (hit) {
-      selectedId = hit.id;
-      updateImageBar();
+    const hit = itemAt(w);
+    if (hit && (hit.type === 'image' || hit.type === 'text')) {
+      if (hit.type === 'image') { selectedId = hit.id; selectedTextId = null; }
+      else { selectedTextId = hit.id; selectedId = null; }
+      updateSelectionBars();
       transform = {
-        mode: 'move', id: hit.id, pointerId, start: { ...hit },
+        mode: hit.type === 'text' ? 'text-move' : 'move', id: hit.id, pointerId, start: { ...hit },
         offset: { x: w.x - hit.x, y: w.y - hit.y },
         lastSend: 0, sentKey: '', changed: false, lastPatch: null,
       };
@@ -715,7 +814,7 @@
     const idx = items.findIndex((it) => it && it.id === transform.id);
     if (idx < 0) return;
     let patch;
-    if (transform.mode === 'move') {
+    if (transform.mode === 'move' || transform.mode === 'text-move') {
       patch = {
         x: Math.round((w.x - transform.offset.x) * 10) / 10,
         y: Math.round((w.y - transform.offset.y) * 10) / 10,
@@ -772,10 +871,49 @@
     bumpRev();
     send({ t: 'remove', id: it.id, rev });
     persistLocal();
-    updateImageBar();
+    updateSelectionBars();
     updateSheetUI();
     render();
     toast('Image deleted');
+  }
+  function deleteSelectedText() {
+    if (isViewer) return;
+    if (textItem) finishText();
+    const it = selectedText();
+    if (!it) return;
+    if (transform) finishImageTransform();
+    pushHistory();
+    const idx = items.findIndex((x) => x && x.id === it.id);
+    if (idx >= 0) items.splice(idx, 1);
+    selectedTextId = null;
+    draft = null;
+    bumpRev();
+    send({ t: 'remove', id: it.id, rev });
+    persistLocal();
+    updateSelectionBars();
+    updateSheetUI();
+    render();
+    toast('Text deleted');
+  }
+  function duplicateSelectedText() {
+    if (isViewer) return;
+    if (textItem) finishText();
+    const it = selectedText();
+    if (!it) return;
+    if (transform) finishImageTransform();
+    const copy = { ...it, id: uid(), x: it.x + 24, y: it.y + 24 };
+    commit(copy);
+    selectedId = null;
+    selectedTextId = copy.id;
+    updateSelectionBars();
+    updateSheetUI();
+    render();
+    toast('Text duplicated');
+  }
+  function editSelectedText() {
+    if (isViewer) return;
+    const it = selectedText();
+    if (it) editTextItem(it, true);
   }
 
   /* ---------- pointer input: one finger draws, two fingers pan + pinch zoom ---------- */
@@ -826,6 +964,7 @@
       return;
     }
     if (tool === 'hand') {
+      finishText();
       if (e.button === 0 && startImageInteraction(p, e.pointerId)) return;
       pan = { x: p.x, y: p.y };
       document.body.classList.add('dragging');
@@ -833,7 +972,12 @@
     }
     if (e.button !== 0) return;
     const w = toWorld(p.x, p.y);
-    if (tool === 'text') { startText(w.x, w.y); return; }
+    if (tool === 'text') {
+      const hit = itemAt(w);
+      if (hit && hit.type === 'text') editTextItem(hit, false);
+      else startText(w.x, w.y);
+      return;
+    }
     if (tool === 'laser') {
       finishText();
       const lid = uid(), now = performance.now();
@@ -1305,6 +1449,10 @@
   $('imgReplace').onclick = () => openImagePicker('replace');
   $('imgDelete').onclick = deleteSelectedImage;
   $('imgDone').onclick = clearSelection;
+  $('txtEdit').onclick = editSelectedText;
+  $('txtDup').onclick = duplicateSelectedText;
+  $('txtDelete').onclick = deleteSelectedText;
+  $('txtDone').onclick = clearSelection;
 
   function loadImageFromFile(file) {
     return new Promise((resolve, reject) => {
@@ -1449,6 +1597,8 @@
       '<div class="help-row"><span>Zoom in / out</span><kbd>Pinch</kbd></div>' +
       '<div class="help-row"><span>Move board / select image</span><kbd>Move tool</kbd></div>' +
       '<div class="help-row"><span>Resize selected image</span><kbd>Corner handles</kbd></div>' +
+      '<div class="help-row"><span>Edit existing text</span><kbd>Text tool tap</kbd></div>' +
+      '<div class="help-row"><span>Select / move / duplicate text</span><kbd>Move tool</kbd></div>' +
       '</div><div class="help-h">Mouse &amp; trackpad</div><div class="help-list">' +
       '<div class="help-row"><span>Pan the board</span><kbd>Scroll / wheel</kbd></div>' +
       '<div class="help-row"><span>Zoom</span><kbd>Ctrl / ⌘ + wheel</kbd></div>' +
@@ -1516,7 +1666,7 @@
   /* ---------- keyboard ---------- */
   addEventListener('keydown', (e) => {
     if ($('dlg').open) return;
-    if (e.key === 'Escape') { closePopovers(); if (selectedId) { e.preventDefault(); clearSelection(); } return; }
+    if (e.key === 'Escape') { closePopovers(); if (selectedId || selectedTextId) { e.preventDefault(); clearSelection(); } return; }
     if (textItem) return;
     const ae = document.activeElement;
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
@@ -1534,7 +1684,10 @@
     if (k === '+' || k === '=') { e.preventDefault(); zoomBy(1.25); return; }
     if (k === '-' || k === '_') { e.preventDefault(); zoomBy(0.8); return; }
     if (isViewer) return;
-    if ((k === 'delete' || k === 'backspace') && selectedId) { e.preventDefault(); deleteSelectedImage(); return; }
+    if (k === 'delete' || k === 'backspace') {
+      if (selectedId) { e.preventDefault(); deleteSelectedImage(); return; }
+      if (selectedTextId) { e.preventDefault(); deleteSelectedText(); return; }
+    }
     if (SHORT_TOOL[k]) { e.preventDefault(); setTool(SHORT_TOOL[k]); return; }
     if (k === 'i') { e.preventDefault(); openImagePicker('add'); return; }
     if (k === '[' || k === ']') { e.preventDefault(); cycleSheet(k === ']' ? 1 : -1); return; }
@@ -1582,7 +1735,7 @@
       endLaser();
       clearSelection();
       drawing = null; draft = null; pinch = null; pan = null; pointers.clear();
-      if (textItem) { textItem = null; editor.style.display = 'none'; editor.blur(); }
+      if (textItem) { textItem = null; textEdit = null; editor.style.display = 'none'; editor.blur(); }
       document.body.classList.remove('dragging');
       following = true;
       updateFollowUI();
@@ -1613,8 +1766,9 @@
     rev = Number.isFinite(Number(m.rev)) ? Number(m.rev) : 0;
     draft = null;
     selectedId = null;
+    selectedTextId = null;
     transform = null;
-    updateImageBar();
+    updateSelectionBars();
     history = { undo: [], redo: [] };
     sheetHistories.clear();
     gotInit = true;
@@ -1771,12 +1925,24 @@
         if (isViewer && (!m.sheet || m.sheet === cur) && typeof m.id === 'string' && m.patch && typeof m.patch === 'object') {
           const idx = items.findIndex((it) => it && it.id === m.id);
           if (idx >= 0) {
-            const next = { ...items[idx] };
-            for (const k of ['x', 'y', 'w', 'h']) {
+            const curItem = items[idx], next = { ...curItem };
+            for (const k of ['x', 'y']) {
               const v = Number(m.patch[k]);
-              if (Number.isFinite(v)) next[k] = k === 'w' || k === 'h' ? Math.min(20000, Math.max(1, v)) : v;
+              if (Number.isFinite(v)) next[k] = v;
             }
-            if (typeof m.patch.src === 'string' && m.patch.src.startsWith('data:image/')) next.src = m.patch.src;
+            if (curItem.type === 'image') {
+              for (const k of ['w', 'h']) {
+                const v = Number(m.patch[k]);
+                if (Number.isFinite(v)) next[k] = Math.min(20000, Math.max(1, v));
+              }
+              if (typeof m.patch.src === 'string' && m.patch.src.startsWith('data:image/')) next.src = m.patch.src;
+            } else if (curItem.type === 'text') {
+              if (typeof m.patch.text === 'string') next.text = m.patch.text;
+              if (typeof m.patch.color === 'string' && /^#[0-9a-f]{3,8}$/i.test(m.patch.color)) next.color = m.patch.color;
+              if (typeof m.patch.mono === 'boolean') next.mono = m.patch.mono;
+              const size = Number(m.patch.size);
+              if (Number.isFinite(size)) next.size = Math.min(240, Math.max(6, size));
+            }
             items[idx] = next;
             if (Number.isFinite(Number(m.rev))) rev = Math.max(rev, Number(m.rev));
             render();

@@ -42,6 +42,7 @@ svg.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;str
 #bg{pointer-events:none}
 #ink{cursor:crosshair}
 body.tool-hand #ink,body.viewer #ink{cursor:grab}
+body.tool-text #ink{cursor:text}
 body.dragging #ink{cursor:grabbing}
 #editor{
   position:absolute;z-index:3;display:none;border:1.5px dashed var(--accent);border-radius:4px;
@@ -283,7 +284,10 @@ body.focus-mode:not(.viewer) #sheetChip{top:calc(10px + env(safe-area-inset-top,
 .img-bar button svg{width:17px;height:17px}
 .img-bar button.danger{color:var(--danger)}
 .img-bar button.danger:hover{background:#fef2f2}
-@media(max-width:350px){.img-bar button{padding:0 9px;font-size:12px}}
+@media(max-width:350px){
+  .img-bar{gap:2px;padding:4px}
+  .img-bar button{padding:0 7px;gap:4px;font-size:11.5px}
+}
 .btn.danger:hover{background:#fee2e2}
 .btn:disabled{opacity:.4}
 
@@ -366,6 +370,7 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
   <symbol id="i-ellipse" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></symbol>
   <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.4l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m21 15.5-4.5-4.5L7 20"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></symbol>
   <symbol id="i-supereraser" viewBox="0 0 24 24"><path d="M4 20.5h10"/><path d="m7 17 8.7-8.7a2 2 0 0 1 2.8 0l1.2 1.2a2 2 0 0 1 0 2.8L13 19H9l-2-2Z"/><path d="m11.5 11 4.5 4.5"/><path d="M5 3.5v3M3.5 5h3M19 3v2.4M17.8 4.2h2.4"/></symbol>
   <symbol id="i-sheets" viewBox="0 0 24 24"><path d="M4 7.5 12 3l8 4.5-8 4.5-8-4.5Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></symbol>
   <symbol id="i-laser" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></symbol>
@@ -470,7 +475,7 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
     <button class="tool" type="button" data-tool="marker" aria-label="Highlighter" aria-pressed="false" title="Highlighter (H)"><svg class="ic"><use href="#i-marker"/></svg><span>Marker</span></button>
     <button class="tool" type="button" data-tool="eraser" aria-label="Eraser" aria-pressed="false" title="Eraser (E)"><svg class="ic"><use href="#i-eraser"/></svg><span>Eraser</span></button>
     <button class="tool" type="button" data-tool="supereraser" aria-label="Super eraser" aria-pressed="false" title="Super eraser — wipe a big area (X)"><svg class="ic"><use href="#i-supereraser"/></svg><span>Super</span></button>
-    <button class="tool" type="button" data-tool="text" aria-label="Text" aria-pressed="false" title="Text (T)"><svg class="ic"><use href="#i-text"/></svg><span>Text</span></button>
+    <button class="tool" type="button" data-tool="text" aria-label="Text" aria-pressed="false" title="Text — tap existing text to edit (T)"><svg class="ic"><use href="#i-text"/></svg><span>Text</span></button>
     <div class="pop-wrap">
       <button id="shapeBtn" class="tool" type="button" aria-label="Shapes" aria-pressed="false" aria-haspopup="true" aria-expanded="false" title="Shapes (L, A, R, O)">
         <svg class="ic"><use id="shapeIcon" href="#i-line"/></svg><span id="shapeLabel">Line</span>
@@ -492,6 +497,12 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
   <button type="button" id="imgReplace" title="Replace image"><svg class="ic"><use href="#i-image"/></svg><span>Replace</span></button>
   <button type="button" id="imgDelete" class="danger" title="Delete image (Del)"><svg class="ic"><use href="#i-trash"/></svg><span>Delete</span></button>
   <button type="button" id="imgDone" title="Done (Esc)"><svg class="ic"><use href="#i-x"/></svg><span>Done</span></button>
+</div>
+<div id="textBar" class="img-bar teacher-only" role="toolbar" aria-label="Selected text options" hidden>
+  <button type="button" id="txtEdit" title="Edit text"><svg class="ic"><use href="#i-text"/></svg><span>Edit</span></button>
+  <button type="button" id="txtDup" title="Duplicate text"><svg class="ic"><use href="#i-copy"/></svg><span>Duplicate</span></button>
+  <button type="button" id="txtDelete" class="danger" title="Delete text (Del)"><svg class="ic"><use href="#i-trash"/></svg><span>Delete</span></button>
+  <button type="button" id="txtDone" title="Done (Esc)"><svg class="ic"><use href="#i-x"/></svg><span>Done</span></button>
 </div>
 
 <input type="file" id="imageInput" accept="image/*" multiple hidden>

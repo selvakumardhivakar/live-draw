@@ -41,6 +41,28 @@ const cleanView = (v) => {
 };
 
 const cleanItems = (list) => (Array.isArray(list) ? list.filter((it) => it && typeof it === 'object' && !Array.isArray(it)) : []);
+const cleanItemPatch = (item, raw) => {
+  if (!item || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const patch = {};
+  if (item.type === 'image') {
+    for (const k of ['x', 'y', 'w', 'h']) {
+      const v = Number(raw[k]);
+      if (Number.isFinite(v)) patch[k] = k === 'w' || k === 'h' ? Math.min(20000, Math.max(1, v)) : v;
+    }
+    if (typeof raw.src === 'string' && raw.src.startsWith('data:image/') && raw.src.length < 3000000) patch.src = raw.src;
+  } else if (item.type === 'text') {
+    for (const k of ['x', 'y']) {
+      const v = Number(raw[k]);
+      if (Number.isFinite(v)) patch[k] = v;
+    }
+    const size = Number(raw.size);
+    if (Number.isFinite(size)) patch.size = Math.min(240, Math.max(6, size));
+    if (typeof raw.text === 'string') patch.text = raw.text.slice(0, 20000);
+    if (typeof raw.color === 'string' && /^#[0-9a-f]{3,8}$/i.test(raw.color)) patch.color = raw.color;
+    if (typeof raw.mono === 'boolean') patch.mono = raw.mono;
+  }
+  return Object.keys(patch).length ? patch : null;
+};
 const cleanName = (name, fallback) => {
   const s = typeof name === 'string' ? name.trim().slice(0, 60) : '';
   return s || fallback;
@@ -200,24 +222,16 @@ function apply(board, m) {
   } else if (m.t === 'update') {
     if (typeof m.id === 'string' && m.patch && typeof m.patch === 'object' && active) {
       const idx = active.items.findIndex((it) => it && it.id === m.id);
-      if (idx >= 0 && active.items[idx] && active.items[idx].type === 'image') {
-        const curItem = active.items[idx];
-        const next = { ...curItem };
-        for (const k of ['x', 'y', 'w', 'h']) {
-          const v = Number(m.patch[k]);
-          if (Number.isFinite(v)) next[k] = k === 'w' || k === 'h' ? Math.min(20000, Math.max(1, v)) : v;
-        }
-        if (typeof m.patch.src === 'string' && m.patch.src.startsWith('data:image/') && m.patch.src.length < 3000000) {
-          next.src = m.patch.src;
-        }
-        active.items[idx] = next;
+      const patch = idx >= 0 ? cleanItemPatch(active.items[idx], m.patch) : null;
+      if (patch) {
+        active.items[idx] = { ...active.items[idx], ...patch };
         b.rev = nextRev(m.rev, b.rev);
       }
     }
   } else if (m.t === 'remove') {
     if (typeof m.id === 'string' && active) {
       const idx = active.items.findIndex((it) => it && it.id === m.id);
-      if (idx >= 0 && active.items[idx] && active.items[idx].type === 'image') {
+      if (idx >= 0 && active.items[idx] && (active.items[idx].type === 'image' || active.items[idx].type === 'text')) {
         active.items.splice(idx, 1);
         b.draft = null;
         b.rev = nextRev(m.rev, b.rev);
@@ -289,15 +303,9 @@ function outgoing(board, m) {
   if (m.t === 'add') return { t: 'add', item: m.item, sheet: cur, rev: board.rev };
   if (m.t === 'items') return { t: 'items', items: active?.items || [], sheet: cur, rev: board.rev };
   if (m.t === 'update') {
-    const patch = {};
-    if (m.patch && typeof m.patch === 'object') {
-      for (const k of ['x', 'y', 'w', 'h']) {
-        const v = Number(m.patch[k]);
-        if (Number.isFinite(v)) patch[k] = k === 'w' || k === 'h' ? Math.min(20000, Math.max(1, v)) : v;
-      }
-      if (typeof m.patch.src === 'string' && m.patch.src.startsWith('data:image/') && m.patch.src.length < 3000000) patch.src = m.patch.src;
-    }
-    return Object.keys(patch).length ? { t: 'update', id: m.id, patch, sheet: cur, rev: board.rev } : null;
+    const idx = active ? active.items.findIndex((it) => it && it.id === m.id) : -1;
+    const patch = idx >= 0 ? cleanItemPatch(active.items[idx], m.patch) : null;
+    return patch ? { t: 'update', id: m.id, patch, sheet: cur, rev: board.rev } : null;
   }
   if (m.t === 'remove') return { t: 'remove', id: m.id, sheet: cur, rev: board.rev };
   if (m.t === 'view') return active?.view ? { t: 'view', view: active.view, sheet: cur } : null;

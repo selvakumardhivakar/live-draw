@@ -18,6 +18,10 @@ student who opens the same link sees your writing and follows your view live.
 - **Editable images** — with the **Move** tool, tap or drag an image to select and reposition it,
   drag any corner handle to resize while keeping its shape, or use the floating bar to replace
   or delete it. Image edits sync live to students and work with undo/redo.
+- **Editable text** — tap any existing text note with the **Text** tool to edit it in place
+  (great for updating code snippets while teaching). The **Move** tool selects and drags text
+  blocks, with a floating bar to **Edit**, **Duplicate**, or **Delete** them. Text edits and
+  moves sync live to students and support undo/redo.
 - **Redesigned icons & mobile controls** — crisp SVG icons, a thumb-friendly bottom tool dock,
   colour swatches, a thickness slider, shape picker, and an overflow menu.
 - **Made for phone → big screen** — students automatically follow the teacher's camera and see
@@ -45,8 +49,11 @@ student who opens the same link sees your writing and follows your view live.
 | Super eraser | drag over an area to wipe it | `X` |
 | Laser pointer | drag to point at something live | `S` |
 | Add image | Image button in the dock or More menu | `I` |
-| Move / resize image | Move tool: drag image or corner handles | `V` (Move tool) · `Delete` removes selection |
-| Replace / delete image | Floating bar above the dock when selected | `Esc` closes selection |
+| Add / edit text | Text tool: tap empty space to add, tap existing text to edit | `T` (finish with `Ctrl/⌘+Enter`) |
+| Move / select text | Move tool: drag text blocks | `V` (Move tool) |
+| Resize image | Move tool: drag corner handles | `V` (Move tool) |
+| Move image | Move tool: drag the image | `V` (Move tool) |
+| Replace / duplicate / delete selection | Floating bar above the dock | `Delete` removes selection · `Esc` closes selection |
 | Change sheet | Sheets chip (top-left) | `[` previous · `]` next |
 | Shapes | open the shape button in the dock | `L` line · `A` arrow · `R` rectangle · `O` ellipse |
 | Move around | 2 fingers, or Move tool | `V` (Move tool), wheel to pan |
