@@ -139,21 +139,38 @@ const nextRev = (sent, cur) => (Number.isFinite(Number(sent))
 
 /* ---------- Redis (or memory when running locally without Redis) ---------- */
 let memory = null, pub = null, sub = null, ready = Promise.resolve();
+const REDIS_TIMEOUT = 4000;
+const redisUsable = () => !!(pub && pub.isReady);
 if (REDIS_URL) {
   pub = createClient({ url: REDIS_URL });
   sub = pub.duplicate();
   pub.on('error', logError);
   sub.on('error', logError);
-  ready = Promise.all([pub.connect(), sub.connect()]).then(() =>
-    sub.subscribe(CHANNEL, (raw) => {
-      try { deliver(JSON.parse(raw)); } catch (e) { logError(e); }
-    })
-  );
-  ready.catch(logError);
+  const connected = Promise.allSettled([pub.connect(), sub.connect()]).then(async () => {
+    if (sub.isReady) {
+      try {
+        await sub.subscribe(CHANNEL, (raw) => {
+          try { deliver(JSON.parse(raw)); } catch (e) { logError(e); }
+        });
+      } catch (e) { logError(e); }
+    }
+  });
+  const timeout = new Promise((resolve) => {
+    const t = setTimeout(() => {
+      logError(new Error('Redis did not connect in time; continuing without live storage'));
+      resolve();
+    }, REDIS_TIMEOUT);
+    t.unref?.();
+  });
+  ready = Promise.race([connected, timeout]).catch(logError);
 }
 
 const loadBoard = async () => {
-  let raw = pub ? await pub.get(BOARD) : memory;
+  let raw = memory;
+  if (redisUsable()) {
+    try { raw = await pub.get(BOARD); }
+    catch (e) { logError(e); raw = memory; }
+  }
   if (typeof raw === 'string') {
     try { raw = JSON.parse(raw); } catch { return null; }
   }
@@ -161,10 +178,15 @@ const loadBoard = async () => {
 };
 const saveBoard = async (board) => {
   const data = storedBoard(board);
-  if (!pub) { memory = data; return; }
-  await pub.set(BOARD, JSON.stringify(data), { EX: 60 * 60 * 24 * 7 });
+  if (!redisUsable()) { memory = data; return; }
+  try { await pub.set(BOARD, JSON.stringify(data), { EX: 60 * 60 * 24 * 7 }); }
+  catch (e) { logError(e); memory = data; }
 };
-const publish = async (event) => (pub ? pub.publish(CHANNEL, JSON.stringify(event)) : deliver(event));
+const publish = async (event) => {
+  if (!redisUsable()) return deliver(event);
+  try { return await pub.publish(CHANNEL, JSON.stringify(event)); }
+  catch (e) { logError(e); return deliver(event); }
+};
 
 function deliver({ msg, takeover }) {
   wss.clients.forEach((ws) => {
@@ -336,7 +358,7 @@ function outgoing(board, m) {
 
 async function count() {
   let n = [...wss.clients].filter((ws) => ws.readyState === 1 && !ws.teacher).length;
-  if (pub) {
+  if (redisUsable()) {
     try {
       await pub.hSet(WATCHERS, INSTANCE, JSON.stringify({ n, at: Date.now() }));
       const all = Object.values(await pub.hGetAll(WATCHERS)).map((v) => JSON.parse(v));
@@ -348,7 +370,7 @@ async function count() {
 }
 
 async function handle(ws, data) {
-  await ready;
+  await ready.catch(() => {});
   let m;
   try { m = JSON.parse(data); } catch { return; }
   if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
