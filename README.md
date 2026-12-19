@@ -4,6 +4,11 @@ A real-time, endless whiteboard. Open the link on your phone, enter teacher mode
 student who opens the same link sees your writing and follows your view live.
 
 ## What's new
+- **Separate class rooms** — every teacher can teach in their own room at the same time
+  without conflicts. Each room has its own board, sheets, students, and undo history. Use
+  **More → Share class link** to copy the link students should open (it includes that room's
+  code). Use **More → New class room** to create a fresh empty room and get its link; your
+  previous rooms stay saved at their own links. The plain site link stays the main room.
 - **Infinite whiteboard** — pan and zoom forever; there are no edges. A subtle dot grid moves
   with the board so you always know where you are.
 - **Multiple sheets** — open the **Sheets** chip (top-left) to add, switch, clear or delete
@@ -43,8 +48,11 @@ student who opens the same link sees your writing and follows your view live.
 2. Draw with one finger. Pan with two fingers, and pinch to zoom. Use the **Move** tool (hand)
    to pan with one finger. Use **Fit** to frame everything you have drawn.
 3. Tap the **Live** button to stop teaching. You then become a viewer like everyone else.
-4. Only one device can teach at a time. If another device signs in as teacher, the first one
-   is returned to viewer mode.
+4. Only one device can teach a room at a time. If another device signs in as teacher in the
+   same room, the first one is returned to viewer mode. Teachers in other rooms are unaffected.
+5. To teach another class, open **More → New class room** (or share that room's link). Each
+   room has its own share link; students only ever see and receive updates from the room in
+   their link. Board data, local saves, and sheet undo history are kept separate per room.
 
 ### Gestures & shortcuts
 | Action | Touch / mouse | Key |
@@ -81,8 +89,10 @@ dock to switch between proportional and monospace text.
 3. Add `TEACHER_KEY` with your own password.
 4. Redeploy with `npx vercel --prod` (or **Redeploy** in the dashboard).
 
-Share the production URL with students; they only watch. Board content and the last camera
-position are stored in Redis for 7 days and refreshed whenever the board changes.
+Share a room's class link (More → Share class link) with its students; they only watch.
+Board content and the last camera position are stored per room in Redis for 7 days and
+refreshed whenever that room's board changes. Room links use `?room=<id>`; room IDs are
+random and not listed publicly, so each class link stays private to whoever has it.
 
 ### Notes
 - WebSockets require Fluid compute (the default for projects created after April 2025).
@@ -91,6 +101,9 @@ position are stored in Redis for 7 days and refreshed whenever the board changes
 - Boards saved by older versions are converted automatically: a single-board save becomes
   Sheet 1, and each page of an old paginated board becomes its own sheet.
 - `TEACHER_KEY` is checked on the server; students can only watch.
+- Room isolation is enforced on the server: WebSocket connections, broadcasts, watcher
+  counts, and Redis board keys are all scoped to the room in the link (`?room=`). Invalid
+  or missing room IDs fall back to the main room, preserving the original single-board link.
 
 ## Run locally
 ```bash

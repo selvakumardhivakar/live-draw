@@ -327,6 +327,11 @@ dialog input[type=password]{
   font-size:16px;outline:0;-webkit-user-select:text;user-select:text;
 }
 dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+dialog .share-link{
+  width:100%;height:44px;padding:0 12px;border:1.5px solid var(--line);border-radius:11px;background:#fff;
+  font-size:13px;color:#334155;outline:0;-webkit-user-select:text;user-select:text;
+}
+dialog .share-link:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
 .dlg-err{color:var(--danger);font-size:12.5px;font-weight:600;margin-top:7px;min-height:0}
 .dlg-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
 .btn{height:42px;padding:0 17px;border-radius:11px;font-size:14px;font-weight:700;background:var(--soft);color:#334155}
@@ -435,6 +440,9 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
       <button type="button" role="menuitem" id="zoomIn"><svg class="ic"><use href="#i-zoom-in"/></svg><span>Zoom in</span><kbd>+</kbd></button>
       <button type="button" role="menuitem" id="zoomOut"><svg class="ic"><use href="#i-zoom-out"/></svg><span>Zoom out</span><kbd>−</kbd></button>
       <button type="button" role="menuitem" id="menuFit"><svg class="ic"><use href="#i-fit"/></svg><span>Fit to board</span><kbd>0</kbd></button>
+      <div class="menu-sep"></div>
+      <button type="button" role="menuitem" id="shareRoom"><svg class="ic"><use href="#i-broadcast"/></svg><span>Share class link</span></button>
+      <button type="button" role="menuitem" id="newRoom"><svg class="ic"><use href="#i-plus"/></svg><span>New class room</span></button>
       <div class="menu-sep"></div>
       <button type="button" role="menuitem" id="newSheet" class="teacher-only"><svg class="ic"><use href="#i-sheets"/></svg><span>New sheet</span></button>
       <button type="button" role="menuitem" id="addImage" class="teacher-only"><svg class="ic"><use href="#i-image"/></svg><span>Add image</span><kbd>I</kbd></button>

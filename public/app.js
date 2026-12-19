@@ -14,6 +14,19 @@
   const SHAPE_LABELS = { line: 'Line', arrow: 'Arrow', rect: 'Rect', ellipse: 'Oval' };
   const SHORT_TOOL = { p: 'pen', h: 'marker', e: 'eraser', x: 'supereraser', t: 'text', l: 'line', a: 'arrow', r: 'rect', o: 'ellipse', v: 'hand', s: 'laser', g: 'redlaser' };
   const RED_LASER = '#ef4444';
+  const DEFAULT_ROOM = 'main';
+  const ROOM_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+  function roomFromLocation() {
+    let raw = '';
+    try { raw = new URLSearchParams(location.search).get('room') || ''; } catch (e) {}
+    const room = raw.trim().toLowerCase();
+    return ROOM_RE.test(room) ? room : DEFAULT_ROOM;
+  }
+  const roomId = roomFromLocation();
+  const storageKey = (base) => (roomId === DEFAULT_ROOM ? base : base + ':' + roomId);
+  let wantTeach = (() => {
+    try { return new URLSearchParams(location.search).get('teach') === '1'; } catch (e) { return false; }
+  })();
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   /* ---------- state ---------- */
@@ -87,14 +100,14 @@
     return null;
   }
   let saved = null;
-  try { saved = migrateLegacy(JSON.parse(localStorage.getItem('livenote'))); } catch (e) {}
+  try { saved = migrateLegacy(JSON.parse(localStorage.getItem(storageKey('livenote')))); } catch (e) {}
   let saveTimer = 0;
   function persistLocal() {
     if (isViewer) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       syncActiveSheetView();
-      try { localStorage.setItem('livenote', JSON.stringify({ sheets, cur, rev })); } catch (e) {}
+      try { localStorage.setItem(storageKey('livenote'), JSON.stringify({ sheets, cur, rev })); } catch (e) {}
     }, 350);
   }
 
@@ -1203,6 +1216,78 @@
     updateSheetUI();
     toast('Red laser cleared — other drawings kept');
   }
+  /* ---------- class rooms: every room has its own board, teacher, and share link ---------- */
+  function newRoomId() {
+    const abc = 'abcdefghijkmnopqrstuvwxyz23456789';
+    let out = '';
+    try {
+      const bytes = new Uint8Array(8);
+      crypto.getRandomValues(bytes);
+      for (const b of bytes) out += abc[b % abc.length];
+    } catch (e) {
+      for (let i = 0; i < 8; i++) out += abc[Math.floor(Math.random() * abc.length)];
+    }
+    return out;
+  }
+  function shareUrl() {
+    const u = new URL(location.href);
+    if (roomId === DEFAULT_ROOM) u.searchParams.delete('room');
+    else u.searchParams.set('room', roomId);
+    u.searchParams.delete('teach');
+    u.hash = '';
+    return u.toString();
+  }
+  function startNewRoom() {
+    closePopovers();
+    const hasContent = sheets.some((s) => Array.isArray(s.items) && s.items.length);
+    if (hasContent && !confirm('Start a new class room? This room stays saved and can be reopened from its link.')) return;
+    const u = new URL(location.href);
+    u.searchParams.set('room', newRoomId());
+    u.searchParams.set('teach', '1');
+    u.hash = '';
+    location.href = u.toString();
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(() => true, () => false);
+    }
+    return Promise.resolve(false);
+  }
+  function shareClassLink() {
+    closePopovers();
+    const url = shareUrl();
+    const d = openDialog(
+      '<h2 id="dlgTitle"><svg class="ic"><use href="#i-broadcast"/></svg>Share class link</h2>' +
+      '<p>Each class room has its own board and teacher. Students who open this link only see this room.</p>' +
+      '<label for="shareLink">Class link</label>' +
+      '<input id="shareLink" class="share-link" type="text" readonly value="' + esc(url) + '">' +
+      '<div class="dlg-actions"><button class="btn" type="button" data-close>Done</button>' +
+      '<button class="btn primary" type="button" id="shareCopy"><svg class="ic"><use href="#i-copy"/></svg>Copy link</button></div>'
+    );
+    const input = d.querySelector('#shareLink');
+    input.onclick = () => input.select();
+    d.querySelector('#shareCopy').onclick = async () => {
+      if (await copyText(url)) toast('Class link copied');
+      else { input.focus(); input.select(); toast('Select and copy the class link', true); }
+    };
+    setTimeout(() => { try { input.focus({ preventScroll: true }); input.select(); } catch (e) {} }, 30);
+  }
+  function clearTeachParam() {
+    wantTeach = false;
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.get('teach') !== '1') return;
+      u.searchParams.delete('teach');
+      window.history.replaceState(null, '', u.toString());
+    } catch (e) {}
+  }
+  let autoTeachTried = false;
+  function maybeAutoTeach() {
+    if (!wantTeach || autoTeachTried || !connected || !isViewer) return;
+    autoTeachTried = true;
+    $('teach').click();
+  }
+
   function setColor(c) {
     c = String(c || '').toLowerCase();
     if (!/^#[0-9a-f]{6}$/.test(c)) c = '#111827';
@@ -1270,6 +1355,8 @@
   $('clear').onclick = () => { closePopovers(); clearActiveSheet(); };
   $('clearLaser').onclick = clearRedLasers;
   $('menuClearLaser').onclick = clearRedLasers;
+  $('shareRoom').onclick = shareClassLink;
+  $('newRoom').onclick = startNewRoom;
   $('save').onclick = () => { closePopovers(); exportPNG(); };
   $('helpBtn').onclick = () => { closePopovers(); showHelp(); };
   $('followBtn').onclick = followTeacher;
@@ -1690,6 +1777,10 @@
       '<div class="help-row"><span>Move tool</span><kbd>V</kbd></div>' +
       '<div class="help-row"><span>Previous / next sheet</span><kbd>[ · ]</kbd></div>' +
       '<div class="help-row"><span>Undo / Redo</span><kbd>⌘/Ctrl + Z</kbd></div>' +
+      '</div><div class="help-h">Class rooms</div><div class="help-list">' +
+      '<div class="help-row"><span>Share this room with students</span><kbd>More → Share class link</kbd></div>' +
+      '<div class="help-row"><span>Start a separate empty room</span><kbd>More → New class room</kbd></div>' +
+      '<div class="help-row"><span>Switch rooms without affecting others</span><kbd>Open that room\'s link</kbd></div>' +
       '</div><div class="dlg-actions"><button class="btn primary" type="button" data-close>Got it</button></div>'
     );
   }
@@ -1786,16 +1877,17 @@
       return;
     }
     st.classList.remove(...cls);
+    const roomLabel = roomId === DEFAULT_ROOM ? 'main room' : 'room ' + roomId;
     if (!isViewer) {
       st.classList.add('live');
       txt.textContent = 'Live';
       extra.textContent = '· ' + watching + ' watching';
-      st.title = 'You are live · ' + watching + ' watching';
+      st.title = 'You are live in ' + roomLabel + ' · ' + watching + ' watching';
     } else {
       st.classList.add('watch');
       txt.textContent = 'Watching';
       extra.textContent = '· ' + watching + ' online';
-      st.title = 'Following the live board · ' + watching + ' online';
+      st.title = 'Following the live board in ' + roomLabel + ' · ' + watching + ' online';
     }
   }
   function updateTeachButton() {
@@ -1906,6 +1998,7 @@
           const resume = wasTeacher;
           wasTeacher = true;
           setRole(true);
+          clearTeachParam();
           $('toast').classList.remove('show');
           try { sessionStorage.setItem('livenote-key', key); } catch (e) {}
           gotInit = true;
@@ -1964,6 +2057,7 @@
           following = true;
           updateFollowUI();
           if (m.reason) toast(m.reason, true, 4200);
+          if (wantTeach) setTimeout(maybeAutoTeach, 250);
         }
         updateStatus();
         break;
@@ -2134,11 +2228,14 @@
       return;
     }
     clearTimeout(reconnectTimer);
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws');
+    const wsUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws' +
+      (roomId === DEFAULT_ROOM ? '' : '?room=' + encodeURIComponent(roomId));
+    ws = new WebSocket(wsUrl);
     ws.onopen = () => {
       connected = true;
       updateStatus();
       if (key) ws.send(JSON.stringify({ t: 'auth', key }));
+      else if (wantTeach) setTimeout(maybeAutoTeach, 200);
     };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
