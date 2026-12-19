@@ -15,12 +15,13 @@
   const SHORT_TOOL = { p: 'pen', h: 'marker', e: 'eraser', x: 'supereraser', t: 'text', l: 'line', a: 'arrow', r: 'rect', o: 'ellipse', v: 'hand', s: 'laser', g: 'redlaser' };
   const RED_LASER = '#ef4444';
   const DEFAULT_ROOM = 'main';
-  const ROOM_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+  const ROOM_RE = /^\d{1,12}$/;
   function roomFromLocation() {
-    let raw = '';
-    try { raw = new URLSearchParams(location.search).get('room') || ''; } catch (e) {}
-    const room = raw.trim().toLowerCase();
-    return ROOM_RE.test(room) ? room : DEFAULT_ROOM;
+    try {
+      const m = location.pathname.match(/^\/room\/([^/]+)\/?$/);
+      const room = m ? decodeURIComponent(m[1]).trim() : '';
+      return ROOM_RE.test(room) ? room : DEFAULT_ROOM;
+    } catch (e) { return DEFAULT_ROOM; }
   }
   const roomId = roomFromLocation();
   const storageKey = (base) => (roomId === DEFAULT_ROOM ? base : base + ':' + roomId);
@@ -1216,36 +1217,49 @@
     updateSheetUI();
     toast('Red laser cleared — other drawings kept');
   }
-  /* ---------- class rooms: every room has its own board, teacher, and share link ---------- */
-  function newRoomId() {
-    const abc = 'abcdefghijkmnopqrstuvwxyz23456789';
-    let out = '';
-    try {
-      const bytes = new Uint8Array(8);
-      crypto.getRandomValues(bytes);
-      for (const b of bytes) out += abc[b % abc.length];
-    } catch (e) {
-      for (let i = 0; i < 8; i++) out += abc[Math.floor(Math.random() * abc.length)];
-    }
-    return out;
-  }
-  function shareUrl() {
+  /* ---------- class rooms: teacher-chosen room number is the student URL path ---------- */
+  function roomShareUrl(id) {
     const u = new URL(location.href);
-    if (roomId === DEFAULT_ROOM) u.searchParams.delete('room');
-    else u.searchParams.set('room', roomId);
+    u.pathname = id === DEFAULT_ROOM ? '/' : '/room/' + id;
     u.searchParams.delete('teach');
+    u.searchParams.delete('room');
     u.hash = '';
     return u.toString();
   }
-  function startNewRoom() {
+  function openNewRoomDialog() {
     closePopovers();
-    const hasContent = sheets.some((s) => Array.isArray(s.items) && s.items.length);
-    if (hasContent && !confirm('Start a new class room? This room stays saved and can be reopened from its link.')) return;
-    const u = new URL(location.href);
-    u.searchParams.set('room', newRoomId());
-    u.searchParams.set('teach', '1');
-    u.hash = '';
-    location.href = u.toString();
+    const d = openDialog(
+      '<h2 id="dlgTitle"><svg class="ic"><use href="#i-plus"/></svg>Class room number</h2>' +
+      '<p>Choose a room number. Students open its link to join. If the room already exists, you will open that room.</p>' +
+      '<label for="roomNum">Room number (numbers only)</label>' +
+      '<input id="roomNum" class="room-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off" placeholder="e.g. 101">' +
+      '<div class="room-preview">Student path: <strong id="roomPreview">/room/</strong></div>' +
+      '<div class="dlg-err" id="roomErr"></div>' +
+      '<div class="dlg-actions"><button class="btn" type="button" data-close>Cancel</button>' +
+      '<button class="btn primary" type="button" id="roomGo"><svg class="ic"><use href="#i-broadcast"/></svg>Open room</button></div>'
+    );
+    const input = d.querySelector('#roomNum'), err = d.querySelector('#roomErr'), preview = d.querySelector('#roomPreview');
+    const sync = () => { preview.textContent = '/room/' + input.value.trim(); };
+    input.oninput = () => {
+      input.value = input.value.replace(/\D+/g, '').slice(0, 12);
+      err.textContent = '';
+      sync();
+    };
+    const go = () => {
+      const id = input.value.trim();
+      if (!ROOM_RE.test(id)) { err.textContent = 'Enter a room number using 1–12 digits.'; input.focus(); return; }
+      if (!isViewer && roomId !== id && sheets.some((s) => Array.isArray(s.items) && s.items.length) &&
+          !confirm('Open room ' + id + '? This room stays saved and can be reopened from its link.')) return;
+      d.close();
+      const u = new URL(location.href);
+      u.pathname = '/room/' + id;
+      u.search = '?teach=1';
+      u.hash = '';
+      location.href = u.toString();
+    };
+    d.querySelector('#roomGo').onclick = go;
+    input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+    setTimeout(() => { try { input.focus({ preventScroll: true }); } catch (e) {} }, 30);
   }
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1255,7 +1269,7 @@
   }
   function shareClassLink() {
     closePopovers();
-    const url = shareUrl();
+    const url = roomShareUrl(roomId);
     const d = openDialog(
       '<h2 id="dlgTitle"><svg class="ic"><use href="#i-broadcast"/></svg>Share class link</h2>' +
       '<p>Each class room has its own board and teacher. Students who open this link only see this room.</p>' +
@@ -1356,7 +1370,7 @@
   $('clearLaser').onclick = clearRedLasers;
   $('menuClearLaser').onclick = clearRedLasers;
   $('shareRoom').onclick = shareClassLink;
-  $('newRoom').onclick = startNewRoom;
+  $('newRoom').onclick = openNewRoomDialog;
   $('save').onclick = () => { closePopovers(); exportPNG(); };
   $('helpBtn').onclick = () => { closePopovers(); showHelp(); };
   $('followBtn').onclick = followTeacher;
@@ -1778,9 +1792,9 @@
       '<div class="help-row"><span>Previous / next sheet</span><kbd>[ · ]</kbd></div>' +
       '<div class="help-row"><span>Undo / Redo</span><kbd>⌘/Ctrl + Z</kbd></div>' +
       '</div><div class="help-h">Class rooms</div><div class="help-list">' +
-      '<div class="help-row"><span>Share this room with students</span><kbd>More → Share class link</kbd></div>' +
-      '<div class="help-row"><span>Start a separate empty room</span><kbd>More → New class room</kbd></div>' +
-      '<div class="help-row"><span>Switch rooms without affecting others</span><kbd>Open that room\'s link</kbd></div>' +
+      '<div class="help-row"><span>Give your class a room number</span><kbd>More → New class room</kbd></div>' +
+      '<div class="help-row"><span>Students join at</span><kbd>/room/&lt;number&gt;</kbd></div>' +
+      '<div class="help-row"><span>Share the current room link</span><kbd>More → Share class link</kbd></div>' +
       '</div><div class="dlg-actions"><button class="btn primary" type="button" data-close>Got it</button></div>'
     );
   }

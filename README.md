@@ -6,9 +6,10 @@ student who opens the same link sees your writing and follows your view live.
 ## What's new
 - **Separate class rooms** — every teacher can teach in their own room at the same time
   without conflicts. Each room has its own board, sheets, students, and undo history. Use
-  **More → Share class link** to copy the link students should open (it includes that room's
-  code). Use **More → New class room** to create a fresh empty room and get its link; your
-  previous rooms stay saved at their own links. The plain site link stays the main room.
+  **More → New class room** to enter a room number you choose (numbers only); students open
+  `/room/<number>` to join that room. Use **More → Share class link** to copy the exact link
+  for students. Previous rooms stay saved at their own paths. The plain site link (`/`) stays
+  the main room.
 - **Infinite whiteboard** — pan and zoom forever; there are no edges. A subtle dot grid moves
   with the board so you always know where you are.
 - **Multiple sheets** — open the **Sheets** chip (top-left) to add, switch, clear or delete
@@ -50,9 +51,10 @@ student who opens the same link sees your writing and follows your view live.
 3. Tap the **Live** button to stop teaching. You then become a viewer like everyone else.
 4. Only one device can teach a room at a time. If another device signs in as teacher in the
    same room, the first one is returned to viewer mode. Teachers in other rooms are unaffected.
-5. To teach another class, open **More → New class room** (or share that room's link). Each
-   room has its own share link; students only ever see and receive updates from the room in
-   their link. Board data, local saves, and sheet undo history are kept separate per room.
+5. To teach another class, open **More → New class room**, choose a room number (for example
+   `101`), and share the link. Students open `/room/101` (shown in **Share class link**) and
+   only ever see and receive updates from that room. Entering an existing room number reopens
+   that room. Board data, local saves, and sheet undo history are kept separate per room.
 
 ### Gestures & shortcuts
 | Action | Touch / mouse | Key |
@@ -91,8 +93,9 @@ dock to switch between proportional and monospace text.
 
 Share a room's class link (More → Share class link) with its students; they only watch.
 Board content and the last camera position are stored per room in Redis for 7 days and
-refreshed whenever that room's board changes. Room links use `?room=<id>`; room IDs are
-random and not listed publicly, so each class link stays private to whoever has it.
+refreshed whenever that room's board changes. Room links use the path `/room/<number>`, where
+the number is chosen by the teacher (1–12 digits). Each room's board is stored separately, so
+classes do not share or overwrite each other's content.
 
 ### Notes
 - WebSockets require Fluid compute (the default for projects created after April 2025).
@@ -102,8 +105,10 @@ random and not listed publicly, so each class link stays private to whoever has 
   Sheet 1, and each page of an old paginated board becomes its own sheet.
 - `TEACHER_KEY` is checked on the server; students can only watch.
 - Room isolation is enforced on the server: WebSocket connections, broadcasts, watcher
-  counts, and Redis board keys are all scoped to the room in the link (`?room=`). Invalid
-  or missing room IDs fall back to the main room, preserving the original single-board link.
+  counts, and Redis board keys are all scoped to the room number. Students visit
+  `/room/<number>` (rewritten to `index.html` by `vercel.json`); invalid or missing room
+  numbers fall back to the main room, preserving the original single-board link at `/`.
+  Teachers can open a room by entering its number in **More → New class room**.
 
 ## Run locally
 ```bash
