@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/room/:room", "destination": "/index.html" }
+  ]
+}

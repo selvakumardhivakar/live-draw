@@ -9,8 +9,21 @@ const REDIS_URL = process.env.REDIS_URL || process.env.KV_URL;
 const INSTANCE = randomUUID();
 const BOARD = 'notepad:board', CHANNEL = 'notepad:events', WATCHERS = 'notepad:watchers';
 const STORE_VERSION = 3;
+const DEFAULT_ROOM = 'main';
+const ROOM_RE = /^\d{1,12}$/;
 const SAVE_TYPES = new Set(['init', 'add', 'items', 'update', 'remove', 'view', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
 const ALLOWED = new Set(['init', 'add', 'items', 'update', 'remove', 'draft', 'pts', 'view', 'leave', 'laser', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
+
+const cleanRoom = (raw) => {
+  const room = String(raw || '').trim();
+  return ROOM_RE.test(room) ? room : DEFAULT_ROOM;
+};
+const roomFromRequest = (req) => {
+  try { return cleanRoom(new URL(req.url, 'http://localhost').searchParams.get('room')); }
+  catch { return DEFAULT_ROOM; }
+};
+const boardKey = (room) => (room === DEFAULT_ROOM ? BOARD : BOARD + ':' + room);
+const watchersKey = (room) => (room === DEFAULT_ROOM ? WATCHERS : WATCHERS + ':' + room);
 
 const server = http.createServer((req, res) => {
   res.writeHead(426);
@@ -138,7 +151,8 @@ const nextRev = (sent, cur) => (Number.isFinite(Number(sent))
   : (cur || 0) + 1);
 
 /* ---------- Redis (or memory when running locally without Redis) ---------- */
-let memory = null, pub = null, sub = null, ready = Promise.resolve();
+const memory = new Map();
+let pub = null, sub = null, ready = Promise.resolve();
 const REDIS_TIMEOUT = 4000;
 const redisUsable = () => !!(pub && pub.isReady);
 if (REDIS_URL) {
@@ -165,36 +179,39 @@ if (REDIS_URL) {
   ready = Promise.race([connected, timeout]).catch(logError);
 }
 
-const loadBoard = async () => {
-  let raw = memory;
+const loadBoard = async (room) => {
+  let raw = memory.get(room);
   if (redisUsable()) {
-    try { raw = await pub.get(BOARD); }
-    catch (e) { logError(e); raw = memory; }
+    try { raw = await pub.get(boardKey(room)); }
+    catch (e) { logError(e); raw = memory.get(room); }
   }
   if (typeof raw === 'string') {
     try { raw = JSON.parse(raw); } catch { return null; }
   }
   return normalize(raw);
 };
-const saveBoard = async (board) => {
+const saveBoard = async (room, board) => {
   const data = storedBoard(board);
-  if (!redisUsable()) { memory = data; return; }
-  try { await pub.set(BOARD, JSON.stringify(data), { EX: 60 * 60 * 24 * 7 }); }
-  catch (e) { logError(e); memory = data; }
+  if (!redisUsable()) { memory.set(room, data); return; }
+  try { await pub.set(boardKey(room), JSON.stringify(data), { EX: 60 * 60 * 24 * 7 }); }
+  catch (e) { logError(e); memory.set(room, data); }
 };
-const publish = async (event) => {
-  if (!redisUsable()) return deliver(event);
-  try { return await pub.publish(CHANNEL, JSON.stringify(event)); }
-  catch (e) { logError(e); return deliver(event); }
+const publish = async (room, event) => {
+  const payload = { room, ...event };
+  if (!redisUsable()) return deliver(payload);
+  try { return await pub.publish(CHANNEL, JSON.stringify(payload)); }
+  catch (e) { logError(e); return deliver(payload); }
 };
 
-function deliver({ msg, takeover }) {
+function deliver({ room, msg, takeover }) {
+  if (!room) return;
   wss.clients.forEach((ws) => {
+    if (ws.room !== room) return;
     if (takeover) {
       if (ws.teacher && ws.teacher !== takeover) {
         ws.teacher = null;
         ws.board = null;
-        send(ws, { t: 'role', teacher: false, reason: 'Teaching moved to another device' });
+        send(ws, { t: 'role', teacher: false, reason: 'Teaching moved to another device in this room' });
       }
     } else if (!ws.teacher) {
       send(ws, msg);
@@ -356,17 +373,19 @@ function outgoing(board, m) {
   return null;
 }
 
-async function count() {
-  let n = [...wss.clients].filter((ws) => ws.readyState === 1 && !ws.teacher).length;
+async function count(room) {
+  if (!room) return;
+  let n = [...wss.clients].filter((ws) => ws.readyState === 1 && !ws.teacher && ws.room === room).length;
   if (redisUsable()) {
     try {
-      await pub.hSet(WATCHERS, INSTANCE, JSON.stringify({ n, at: Date.now() }));
-      const all = Object.values(await pub.hGetAll(WATCHERS)).map((v) => JSON.parse(v));
+      const key = watchersKey(room);
+      await pub.hSet(key, INSTANCE, JSON.stringify({ n, at: Date.now() }));
+      const all = Object.values(await pub.hGetAll(key)).map((v) => JSON.parse(v));
       n = all.filter((e) => Date.now() - e.at < 30000).reduce((sum, e) => sum + e.n, 0);
-      await pub.expire(WATCHERS, 60);
+      await pub.expire(key, 60);
     } catch (e) { logError(e); }
   }
-  wss.clients.forEach((ws) => send(ws, { t: 'count', n }));
+  wss.clients.forEach((ws) => { if (ws.room === room) send(ws, { t: 'count', n }); });
 }
 
 async function handle(ws, data) {
@@ -384,20 +403,21 @@ async function handle(ws, data) {
       return send(ws, { t: 'role', teacher: false, reason: 'Wrong password' });
     }
     ws.teacher = randomUUID();
-    await publish({ takeover: ws.teacher });
-    ws.board = await loadBoard();
+    await publish(ws.room, { takeover: ws.teacher });
+    ws.board = await loadBoard(ws.room);
     const b = ws.board;
     const active = activeSheet(b);
     send(ws, {
       t: 'role',
       teacher: true,
+      room: ws.room,
       rev: b?.rev || 0,
       sheets: b ? publicSheets(b) : [],
       cur: b?.cur || null,
       view: active?.view || null,
       empty: !b || b.rev === 0,
     });
-    return count();
+    return count(ws.room);
   }
 
   if (!ws.teacher) return; // students can only watch
@@ -405,36 +425,38 @@ async function handle(ws, data) {
     ws.teacher = null;
     ws.board = null;
     send(ws, { t: 'role', teacher: false });
-    return count();
+    return count(ws.room);
   }
   if (!ALLOWED.has(m.t)) return;
 
   ws.board = apply(ws.board, m);
   const out = outgoing(ws.board, m);
-  if (ws.board && SAVE_TYPES.has(m.t)) await saveBoard(ws.board);
-  if (out) await publish({ msg: out });
+  if (ws.board && SAVE_TYPES.has(m.t)) await saveBoard(ws.room, ws.board);
+  if (out) await publish(ws.room, { msg: out });
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
   ws.alive = true;
+  ws.room = roomFromRequest(req);
   ws.on('pong', () => { ws.alive = true; });
   ws.on('error', () => {});
 
   // One queue per socket keeps messages in order.
   let queue = ready.then(async () => {
-    const board = await loadBoard();
+    const board = await loadBoard(ws.room);
     const active = activeSheet(board);
     send(ws, {
       t: 'init',
+      room: ws.room,
       sheets: board ? publicSheets(board) : [],
       cur: board?.cur || null,
       view: active?.view || null,
       rev: board?.rev || 0,
     });
-    await count();
+    await count(ws.room);
   }).catch(logError);
   ws.on('message', (data) => { queue = queue.then(() => handle(ws, data)).catch(logError); });
-  ws.on('close', () => { count().catch(logError); });
+  ws.on('close', () => { count(ws.room).catch(logError); });
 });
 
 setInterval(() => {
@@ -443,7 +465,8 @@ setInterval(() => {
     ws.alive = false;
     ws.ping();
   });
-  if (wss.clients.size) count().catch(logError);
+  const rooms = new Set([...wss.clients].map((ws) => ws.room).filter(Boolean));
+  rooms.forEach((room) => count(room).catch(logError));
 }, 10000).unref();
 
 export default server;

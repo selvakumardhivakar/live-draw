@@ -14,6 +14,20 @@
   const SHAPE_LABELS = { line: 'Line', arrow: 'Arrow', rect: 'Rect', ellipse: 'Oval' };
   const SHORT_TOOL = { p: 'pen', h: 'marker', e: 'eraser', x: 'supereraser', t: 'text', l: 'line', a: 'arrow', r: 'rect', o: 'ellipse', v: 'hand', s: 'laser', g: 'redlaser' };
   const RED_LASER = '#ef4444';
+  const DEFAULT_ROOM = 'main';
+  const ROOM_RE = /^\d{1,12}$/;
+  function roomFromLocation() {
+    try {
+      const m = location.pathname.match(/^\/room\/([^/]+)\/?$/);
+      const room = m ? decodeURIComponent(m[1]).trim() : '';
+      return ROOM_RE.test(room) ? room : DEFAULT_ROOM;
+    } catch (e) { return DEFAULT_ROOM; }
+  }
+  const roomId = roomFromLocation();
+  const storageKey = (base) => (roomId === DEFAULT_ROOM ? base : base + ':' + roomId);
+  let wantTeach = (() => {
+    try { return new URLSearchParams(location.search).get('teach') === '1'; } catch (e) { return false; }
+  })();
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   /* ---------- state ---------- */
@@ -87,14 +101,14 @@
     return null;
   }
   let saved = null;
-  try { saved = migrateLegacy(JSON.parse(localStorage.getItem('livenote'))); } catch (e) {}
+  try { saved = migrateLegacy(JSON.parse(localStorage.getItem(storageKey('livenote')))); } catch (e) {}
   let saveTimer = 0;
   function persistLocal() {
     if (isViewer) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       syncActiveSheetView();
-      try { localStorage.setItem('livenote', JSON.stringify({ sheets, cur, rev })); } catch (e) {}
+      try { localStorage.setItem(storageKey('livenote'), JSON.stringify({ sheets, cur, rev })); } catch (e) {}
     }, 350);
   }
 
@@ -1136,6 +1150,7 @@
     $('shapePop').hidden = true; $('shapeBtn').setAttribute('aria-expanded', 'false');
     $('sizePop').hidden = true; $('sizeBtn').setAttribute('aria-expanded', 'false');
     $('moreMenu').hidden = true; $('more').setAttribute('aria-expanded', 'false');
+    $('roomMenu').hidden = true; $('teach').setAttribute('aria-expanded', 'false');
   }
   function openPopover(pop, btn) {
     closePopovers();
@@ -1203,6 +1218,96 @@
     updateSheetUI();
     toast('Red laser cleared — other drawings kept');
   }
+  /* ---------- class rooms: teacher-chosen room number is the student URL path ---------- */
+  function roomShareUrl(id) {
+    const u = new URL(location.href);
+    u.pathname = id === DEFAULT_ROOM ? '/' : '/room/' + id;
+    u.searchParams.delete('teach');
+    u.searchParams.delete('room');
+    u.hash = '';
+    return u.toString();
+  }
+  function openRoomDialog(mode) {
+    closePopovers();
+    const create = mode !== 'join';
+    const d = openDialog(
+      '<h2 id="dlgTitle"><svg class="ic"><use href="#i-' + (create ? 'plus' : 'broadcast') + '"/></svg>' + (create ? 'Create class room' : 'Join class room') + '</h2>' +
+      '<p>' + (create
+        ? 'Choose a room number for your class. Students open its link to join, and you enter as the teacher. If the room already exists, you open that room.'
+        : 'Enter the room number your teacher shared. You will join as a student and follow the board live.') + '</p>' +
+      '<label for="roomNum">Room number (numbers only)</label>' +
+      '<input id="roomNum" class="room-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off" placeholder="e.g. 101">' +
+      '<div class="room-preview">Student path: <strong id="roomPreview">/room/</strong></div>' +
+      '<div class="dlg-err" id="roomErr"></div>' +
+      '<div class="dlg-actions"><button class="btn" type="button" data-close>Cancel</button>' +
+      '<button class="btn primary" type="button" id="roomGo"><svg class="ic"><use href="#i-' + (create ? 'plus' : 'broadcast') + '"/></svg>' + (create ? 'Create room' : 'Join room') + '</button></div>'
+    );
+    const input = d.querySelector('#roomNum'), err = d.querySelector('#roomErr'), preview = d.querySelector('#roomPreview');
+    const sync = () => { preview.textContent = '/room/' + input.value.trim(); };
+    input.oninput = () => {
+      input.value = input.value.replace(/\D+/g, '').slice(0, 12);
+      err.textContent = '';
+      sync();
+    };
+    const go = () => {
+      const id = input.value.trim();
+      if (!ROOM_RE.test(id)) { err.textContent = 'Enter a room number using 1–12 digits.'; input.focus(); return; }
+      if (create && id === roomId && !isViewer) { d.close(); toast('You are teaching in room ' + id); return; }
+      if (!create && id === roomId && isViewer) { d.close(); toast('You are in room ' + id); return; }
+      if (!isViewer && roomId !== id && sheets.some((s) => Array.isArray(s.items) && s.items.length) &&
+          !confirm('Open room ' + id + '? This room stays saved and can be reopened from its link.')) return;
+      d.close();
+      const u = new URL(location.href);
+      u.pathname = '/room/' + id;
+      u.search = create ? '?teach=1' : '';
+      u.hash = '';
+      location.href = u.toString();
+    };
+    d.querySelector('#roomGo').onclick = go;
+    input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+    setTimeout(() => { try { input.focus({ preventScroll: true }); } catch (e) {} }, 30);
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(() => true, () => false);
+    }
+    return Promise.resolve(false);
+  }
+  function shareClassLink() {
+    closePopovers();
+    const url = roomShareUrl(roomId);
+    const d = openDialog(
+      '<h2 id="dlgTitle"><svg class="ic"><use href="#i-broadcast"/></svg>Share class link</h2>' +
+      '<p>Each class room has its own board and teacher. Students who open this link only see this room.</p>' +
+      '<label for="shareLink">Class link</label>' +
+      '<input id="shareLink" class="share-link" type="text" readonly value="' + esc(url) + '">' +
+      '<div class="dlg-actions"><button class="btn" type="button" data-close>Done</button>' +
+      '<button class="btn primary" type="button" id="shareCopy"><svg class="ic"><use href="#i-copy"/></svg>Copy link</button></div>'
+    );
+    const input = d.querySelector('#shareLink');
+    input.onclick = () => input.select();
+    d.querySelector('#shareCopy').onclick = async () => {
+      if (await copyText(url)) toast('Class link copied');
+      else { input.focus(); input.select(); toast('Select and copy the class link', true); }
+    };
+    setTimeout(() => { try { input.focus({ preventScroll: true }); input.select(); } catch (e) {} }, 30);
+  }
+  function clearTeachParam() {
+    wantTeach = false;
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.get('teach') !== '1') return;
+      u.searchParams.delete('teach');
+      window.history.replaceState(null, '', u.toString());
+    } catch (e) {}
+  }
+  let autoTeachTried = false;
+  function maybeAutoTeach() {
+    if (!wantTeach || autoTeachTried || !connected || !isViewer) return;
+    autoTeachTried = true;
+    startTeaching();
+  }
+
   function setColor(c) {
     c = String(c || '').toLowerCase();
     if (!/^#[0-9a-f]{6}$/.test(c)) c = '#111827';
@@ -1270,6 +1375,7 @@
   $('clear').onclick = () => { closePopovers(); clearActiveSheet(); };
   $('clearLaser').onclick = clearRedLasers;
   $('menuClearLaser').onclick = clearRedLasers;
+  $('shareRoom').onclick = shareClassLink;
   $('save').onclick = () => { closePopovers(); exportPNG(); };
   $('helpBtn').onclick = () => { closePopovers(); showHelp(); };
   $('followBtn').onclick = followTeacher;
@@ -1690,6 +1796,12 @@
       '<div class="help-row"><span>Move tool</span><kbd>V</kbd></div>' +
       '<div class="help-row"><span>Previous / next sheet</span><kbd>[ · ]</kbd></div>' +
       '<div class="help-row"><span>Undo / Redo</span><kbd>⌘/Ctrl + Z</kbd></div>' +
+      '</div><div class="help-h">Class rooms</div><div class="help-list">' +
+      '<div class="help-row"><span>Create or join a class room</span><kbd>Create / Join room</kbd></div>' +
+      '<div class="help-row"><span>Give your class a room number</span><kbd>Create room</kbd></div>' +
+      '<div class="help-row"><span>Students join at</span><kbd>/room/&lt;number&gt;</kbd></div>' +
+      '<div class="help-row"><span>Teach in the current room</span><kbd>Start teaching here</kbd></div>' +
+      '<div class="help-row"><span>Share the current room link</span><kbd>More → Share class link</kbd></div>' +
       '</div><div class="dlg-actions"><button class="btn primary" type="button" data-close>Got it</button></div>'
     );
   }
@@ -1786,25 +1898,32 @@
       return;
     }
     st.classList.remove(...cls);
+    const roomLabel = roomId === DEFAULT_ROOM ? 'main room' : 'room ' + roomId;
     if (!isViewer) {
       st.classList.add('live');
       txt.textContent = 'Live';
       extra.textContent = '· ' + watching + ' watching';
-      st.title = 'You are live · ' + watching + ' watching';
+      st.title = 'You are live in ' + roomLabel + ' · ' + watching + ' watching';
     } else {
       st.classList.add('watch');
       txt.textContent = 'Watching';
       extra.textContent = '· ' + watching + ' online';
-      st.title = 'Following the live board · ' + watching + ' online';
+      st.title = 'Following the live board in ' + roomLabel + ' · ' + watching + ' online';
     }
   }
   function updateTeachButton() {
     const live = !isViewer;
     $('teach').classList.toggle('live', live);
-    $('teachIcon').setAttribute('href', live ? '#i-broadcast' : '#i-lock');
-    $('teachLabel').textContent = live ? 'Live' : 'Teach';
-    $('teach').title = live ? 'Stop teaching' : 'Enter teacher mode';
-    $('teach').setAttribute('aria-label', live ? 'Stop teaching' : 'Enter teacher mode');
+    $('teachIcon').setAttribute('href', '#i-broadcast');
+    $('teachLabel').textContent = live ? 'Live' : 'Create / Join room';
+    $('teach').title = live ? 'Live — room options' : 'Create or join a class room';
+    $('teach').setAttribute('aria-label', live ? 'Live — room options' : 'Create or join a class room');
+    const here = $('teachHere');
+    if (here) {
+      here.classList.toggle('danger', live);
+      $('teachHereLabel').textContent = live ? 'Stop teaching' : 'Start teaching here';
+      $('teachHereIcon').setAttribute('href', live ? '#i-x' : '#i-lock');
+    }
   }
   function setRole(teacher) {
     if (!teacher) {
@@ -1906,6 +2025,7 @@
           const resume = wasTeacher;
           wasTeacher = true;
           setRole(true);
+          clearTeachParam();
           $('toast').classList.remove('show');
           try { sessionStorage.setItem('livenote-key', key); } catch (e) {}
           gotInit = true;
@@ -1964,6 +2084,7 @@
           following = true;
           updateFollowUI();
           if (m.reason) toast(m.reason, true, 4200);
+          if (wantTeach) setTimeout(maybeAutoTeach, 250);
         }
         updateStatus();
         break;
@@ -2134,11 +2255,14 @@
       return;
     }
     clearTimeout(reconnectTimer);
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws');
+    const wsUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws' +
+      (roomId === DEFAULT_ROOM ? '' : '?room=' + encodeURIComponent(roomId));
+    ws = new WebSocket(wsUrl);
     ws.onopen = () => {
       connected = true;
       updateStatus();
       if (key) ws.send(JSON.stringify({ t: 'auth', key }));
+      else if (wantTeach) setTimeout(maybeAutoTeach, 200);
     };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
@@ -2152,13 +2276,13 @@
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
   }
 
-  $('teach').onclick = () => {
-    if (!isViewer) {
-      finishText();
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'leave' }));
-      else { key = ''; wasTeacher = false; setRole(false); teacherCam = rawCam(cam); following = true; updateFollowUI(); }
-      return;
-    }
+  function stopTeaching() {
+    finishText();
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'leave' }));
+    else { key = ''; wasTeacher = false; setRole(false); teacherCam = rawCam(cam); following = true; updateFollowUI(); }
+  }
+  function startTeaching() {
+    if (!isViewer) return;
     if (!ws || ws.readyState !== 1) { toast('Still connecting — try again in a moment', true); return; }
     const d = openDialog(
       '<h2 id="dlgTitle"><svg class="ic"><use href="#i-lock"/></svg>Teacher mode</h2>' +
@@ -2179,7 +2303,15 @@
     d.querySelector('#ok').onclick = go;
     pw.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
     setTimeout(() => { try { pw.focus({ preventScroll: true }); } catch (e) {} }, 30);
+  }
+  $('teach').onclick = () => {
+    const open = $('roomMenu').hidden;
+    closePopovers();
+    if (open) { $('roomMenu').hidden = false; $('teach').setAttribute('aria-expanded', 'true'); }
   };
+  $('createRoom').onclick = () => openRoomDialog('create');
+  $('joinRoom').onclick = () => openRoomDialog('join');
+  $('teachHere').onclick = () => { closePopovers(); if (isViewer) startTeaching(); else stopTeaching(); };
 
   /* ---------- wake lock, resize, init ---------- */
   let wakeLock = null;
