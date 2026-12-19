@@ -1150,6 +1150,7 @@
     $('shapePop').hidden = true; $('shapeBtn').setAttribute('aria-expanded', 'false');
     $('sizePop').hidden = true; $('sizeBtn').setAttribute('aria-expanded', 'false');
     $('moreMenu').hidden = true; $('more').setAttribute('aria-expanded', 'false');
+    $('roomMenu').hidden = true; $('teach').setAttribute('aria-expanded', 'false');
   }
   function openPopover(pop, btn) {
     closePopovers();
@@ -1226,17 +1227,20 @@
     u.hash = '';
     return u.toString();
   }
-  function openNewRoomDialog() {
+  function openRoomDialog(mode) {
     closePopovers();
+    const create = mode !== 'join';
     const d = openDialog(
-      '<h2 id="dlgTitle"><svg class="ic"><use href="#i-plus"/></svg>Class room number</h2>' +
-      '<p>Choose a room number. Students open its link to join. If the room already exists, you will open that room.</p>' +
+      '<h2 id="dlgTitle"><svg class="ic"><use href="#i-' + (create ? 'plus' : 'broadcast') + '"/></svg>' + (create ? 'Create class room' : 'Join class room') + '</h2>' +
+      '<p>' + (create
+        ? 'Choose a room number for your class. Students open its link to join, and you enter as the teacher. If the room already exists, you open that room.'
+        : 'Enter the room number your teacher shared. You will join as a student and follow the board live.') + '</p>' +
       '<label for="roomNum">Room number (numbers only)</label>' +
       '<input id="roomNum" class="room-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off" placeholder="e.g. 101">' +
       '<div class="room-preview">Student path: <strong id="roomPreview">/room/</strong></div>' +
       '<div class="dlg-err" id="roomErr"></div>' +
       '<div class="dlg-actions"><button class="btn" type="button" data-close>Cancel</button>' +
-      '<button class="btn primary" type="button" id="roomGo"><svg class="ic"><use href="#i-broadcast"/></svg>Open room</button></div>'
+      '<button class="btn primary" type="button" id="roomGo"><svg class="ic"><use href="#i-' + (create ? 'plus' : 'broadcast') + '"/></svg>' + (create ? 'Create room' : 'Join room') + '</button></div>'
     );
     const input = d.querySelector('#roomNum'), err = d.querySelector('#roomErr'), preview = d.querySelector('#roomPreview');
     const sync = () => { preview.textContent = '/room/' + input.value.trim(); };
@@ -1248,12 +1252,14 @@
     const go = () => {
       const id = input.value.trim();
       if (!ROOM_RE.test(id)) { err.textContent = 'Enter a room number using 1–12 digits.'; input.focus(); return; }
+      if (create && id === roomId && !isViewer) { d.close(); toast('You are teaching in room ' + id); return; }
+      if (!create && id === roomId && isViewer) { d.close(); toast('You are in room ' + id); return; }
       if (!isViewer && roomId !== id && sheets.some((s) => Array.isArray(s.items) && s.items.length) &&
           !confirm('Open room ' + id + '? This room stays saved and can be reopened from its link.')) return;
       d.close();
       const u = new URL(location.href);
       u.pathname = '/room/' + id;
-      u.search = '?teach=1';
+      u.search = create ? '?teach=1' : '';
       u.hash = '';
       location.href = u.toString();
     };
@@ -1299,7 +1305,7 @@
   function maybeAutoTeach() {
     if (!wantTeach || autoTeachTried || !connected || !isViewer) return;
     autoTeachTried = true;
-    $('teach').click();
+    startTeaching();
   }
 
   function setColor(c) {
@@ -1370,7 +1376,6 @@
   $('clearLaser').onclick = clearRedLasers;
   $('menuClearLaser').onclick = clearRedLasers;
   $('shareRoom').onclick = shareClassLink;
-  $('newRoom').onclick = openNewRoomDialog;
   $('save').onclick = () => { closePopovers(); exportPNG(); };
   $('helpBtn').onclick = () => { closePopovers(); showHelp(); };
   $('followBtn').onclick = followTeacher;
@@ -1792,8 +1797,10 @@
       '<div class="help-row"><span>Previous / next sheet</span><kbd>[ · ]</kbd></div>' +
       '<div class="help-row"><span>Undo / Redo</span><kbd>⌘/Ctrl + Z</kbd></div>' +
       '</div><div class="help-h">Class rooms</div><div class="help-list">' +
-      '<div class="help-row"><span>Give your class a room number</span><kbd>More → New class room</kbd></div>' +
+      '<div class="help-row"><span>Create or join a class room</span><kbd>Create / Join room</kbd></div>' +
+      '<div class="help-row"><span>Give your class a room number</span><kbd>Create room</kbd></div>' +
       '<div class="help-row"><span>Students join at</span><kbd>/room/&lt;number&gt;</kbd></div>' +
+      '<div class="help-row"><span>Teach in the current room</span><kbd>Start teaching here</kbd></div>' +
       '<div class="help-row"><span>Share the current room link</span><kbd>More → Share class link</kbd></div>' +
       '</div><div class="dlg-actions"><button class="btn primary" type="button" data-close>Got it</button></div>'
     );
@@ -1907,10 +1914,16 @@
   function updateTeachButton() {
     const live = !isViewer;
     $('teach').classList.toggle('live', live);
-    $('teachIcon').setAttribute('href', live ? '#i-broadcast' : '#i-lock');
-    $('teachLabel').textContent = live ? 'Live' : 'Teach';
-    $('teach').title = live ? 'Stop teaching' : 'Enter teacher mode';
-    $('teach').setAttribute('aria-label', live ? 'Stop teaching' : 'Enter teacher mode');
+    $('teachIcon').setAttribute('href', '#i-broadcast');
+    $('teachLabel').textContent = live ? 'Live' : 'Create / Join room';
+    $('teach').title = live ? 'Live — room options' : 'Create or join a class room';
+    $('teach').setAttribute('aria-label', live ? 'Live — room options' : 'Create or join a class room');
+    const here = $('teachHere');
+    if (here) {
+      here.classList.toggle('danger', live);
+      $('teachHereLabel').textContent = live ? 'Stop teaching' : 'Start teaching here';
+      $('teachHereIcon').setAttribute('href', live ? '#i-x' : '#i-lock');
+    }
   }
   function setRole(teacher) {
     if (!teacher) {
@@ -2263,13 +2276,13 @@
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
   }
 
-  $('teach').onclick = () => {
-    if (!isViewer) {
-      finishText();
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'leave' }));
-      else { key = ''; wasTeacher = false; setRole(false); teacherCam = rawCam(cam); following = true; updateFollowUI(); }
-      return;
-    }
+  function stopTeaching() {
+    finishText();
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'leave' }));
+    else { key = ''; wasTeacher = false; setRole(false); teacherCam = rawCam(cam); following = true; updateFollowUI(); }
+  }
+  function startTeaching() {
+    if (!isViewer) return;
     if (!ws || ws.readyState !== 1) { toast('Still connecting — try again in a moment', true); return; }
     const d = openDialog(
       '<h2 id="dlgTitle"><svg class="ic"><use href="#i-lock"/></svg>Teacher mode</h2>' +
@@ -2290,7 +2303,15 @@
     d.querySelector('#ok').onclick = go;
     pw.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
     setTimeout(() => { try { pw.focus({ preventScroll: true }); } catch (e) {} }, 30);
+  }
+  $('teach').onclick = () => {
+    const open = $('roomMenu').hidden;
+    closePopovers();
+    if (open) { $('roomMenu').hidden = false; $('teach').setAttribute('aria-expanded', 'true'); }
   };
+  $('createRoom').onclick = () => openRoomDialog('create');
+  $('joinRoom').onclick = () => openRoomDialog('join');
+  $('teachHere').onclick = () => { closePopovers(); if (isViewer) startTeaching(); else stopTeaching(); };
 
   /* ---------- wake lock, resize, init ---------- */
   let wakeLock = null;
