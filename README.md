@@ -97,5 +97,3 @@ position are stored in Redis for 7 days and refreshed whenever the board changes
 npm install
 npm run local
 ```
-Open http://localhost:3000. Local password: `teach123` (no Redis needed; data stays in memory
-while the server runs).
