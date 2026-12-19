@@ -110,5 +110,3 @@ random and not listed publicly, so each class link stays private to whoever has 
 npm install
 npm run local
 ```
-Open http://localhost:3000. Local password: `teach123` (no Redis needed; data stays in memory
-while the server runs).

@@ -10,12 +10,12 @@ const INSTANCE = randomUUID();
 const BOARD = 'notepad:board', CHANNEL = 'notepad:events', WATCHERS = 'notepad:watchers';
 const STORE_VERSION = 3;
 const DEFAULT_ROOM = 'main';
-const ROOM_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+const ROOM_RE = /^\d{1,12}$/;
 const SAVE_TYPES = new Set(['init', 'add', 'items', 'update', 'remove', 'view', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
 const ALLOWED = new Set(['init', 'add', 'items', 'update', 'remove', 'draft', 'pts', 'view', 'leave', 'laser', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
 
 const cleanRoom = (raw) => {
-  const room = String(raw || '').trim().toLowerCase();
+  const room = String(raw || '').trim();
   return ROOM_RE.test(room) ? room : DEFAULT_ROOM;
 };
 const roomFromRequest = (req) => {
@@ -153,21 +153,38 @@ const nextRev = (sent, cur) => (Number.isFinite(Number(sent))
 /* ---------- Redis (or memory when running locally without Redis) ---------- */
 const memory = new Map();
 let pub = null, sub = null, ready = Promise.resolve();
+const REDIS_TIMEOUT = 4000;
+const redisUsable = () => !!(pub && pub.isReady);
 if (REDIS_URL) {
   pub = createClient({ url: REDIS_URL });
   sub = pub.duplicate();
   pub.on('error', logError);
   sub.on('error', logError);
-  ready = Promise.all([pub.connect(), sub.connect()]).then(() =>
-    sub.subscribe(CHANNEL, (raw) => {
-      try { deliver(JSON.parse(raw)); } catch (e) { logError(e); }
-    })
-  );
-  ready.catch(logError);
+  const connected = Promise.allSettled([pub.connect(), sub.connect()]).then(async () => {
+    if (sub.isReady) {
+      try {
+        await sub.subscribe(CHANNEL, (raw) => {
+          try { deliver(JSON.parse(raw)); } catch (e) { logError(e); }
+        });
+      } catch (e) { logError(e); }
+    }
+  });
+  const timeout = new Promise((resolve) => {
+    const t = setTimeout(() => {
+      logError(new Error('Redis did not connect in time; continuing without live storage'));
+      resolve();
+    }, REDIS_TIMEOUT);
+    t.unref?.();
+  });
+  ready = Promise.race([connected, timeout]).catch(logError);
 }
 
 const loadBoard = async (room) => {
-  let raw = pub ? await pub.get(boardKey(room)) : memory.get(room);
+  let raw = memory.get(room);
+  if (redisUsable()) {
+    try { raw = await pub.get(boardKey(room)); }
+    catch (e) { logError(e); raw = memory.get(room); }
+  }
   if (typeof raw === 'string') {
     try { raw = JSON.parse(raw); } catch { return null; }
   }
@@ -175,12 +192,15 @@ const loadBoard = async (room) => {
 };
 const saveBoard = async (room, board) => {
   const data = storedBoard(board);
-  if (!pub) { memory.set(room, data); return; }
-  await pub.set(boardKey(room), JSON.stringify(data), { EX: 60 * 60 * 24 * 7 });
+  if (!redisUsable()) { memory.set(room, data); return; }
+  try { await pub.set(boardKey(room), JSON.stringify(data), { EX: 60 * 60 * 24 * 7 }); }
+  catch (e) { logError(e); memory.set(room, data); }
 };
 const publish = async (room, event) => {
   const payload = { room, ...event };
-  return pub ? pub.publish(CHANNEL, JSON.stringify(payload)) : deliver(payload);
+  if (!redisUsable()) return deliver(payload);
+  try { return await pub.publish(CHANNEL, JSON.stringify(payload)); }
+  catch (e) { logError(e); return deliver(payload); }
 };
 
 function deliver({ room, msg, takeover }) {
@@ -356,7 +376,7 @@ function outgoing(board, m) {
 async function count(room) {
   if (!room) return;
   let n = [...wss.clients].filter((ws) => ws.readyState === 1 && !ws.teacher && ws.room === room).length;
-  if (pub) {
+  if (redisUsable()) {
     try {
       const key = watchersKey(room);
       await pub.hSet(key, INSTANCE, JSON.stringify({ n, at: Date.now() }));
@@ -369,7 +389,7 @@ async function count(room) {
 }
 
 async function handle(ws, data) {
-  await ready;
+  await ready.catch(() => {});
   let m;
   try { m = JSON.parse(data); } catch { return; }
   if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
