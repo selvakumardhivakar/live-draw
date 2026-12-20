@@ -328,13 +328,13 @@ panel on larger screens and as a full-width panel below the top bar on phones, w
 documents for C++, Java, and Python.
 
 ## Deploy to Vercel
-1. In this folder run `npx vercel` (log in, accept defaults; framework: Vite, build command
-   `npm run build`, output `dist`), or push to GitHub and import the project at vercel.com/new.
+1. In this folder run `bunx vercel` (log in, accept defaults; framework: Vite, build command
+   `bun run build`, output `dist`), or push to GitHub and import the project at vercel.com/new.
 2. In the Vercel project open **Storage**, add a **Redis** database (Upstash free tier works),
    and connect it to the project. Confirm that `REDIS_URL` or `KV_URL` appears under
    **Settings → Environment Variables** (it must start with `redis://` or `rediss://`).
 3. Add `TEACHER_KEY` with your own password.
-4. Redeploy with `npx vercel --prod` (or **Redeploy** in the dashboard).
+4. Redeploy with `bunx vercel --prod` (or **Redeploy** in the dashboard).
 
 Share a room's class link (More → Share class link) with its students; they only watch.
 Board content, code-editor documents, and the last camera position are stored per room in
@@ -362,12 +362,12 @@ is stored separately, so classes do not share or overwrite each other's content.
 
 ## Run locally
 ```bash
-npm install
-npm run build
-npm run local
+bun install
+bun run build
+bun run local
 ```
 
-`npm run local` serves the production Vite build from `dist/` together with the WebSocket
-backend on `http://localhost:3000`. For hot-reload UI work, keep `npm run local` running for
-the backend and start `npm run dev` (Vite on `http://localhost:5173`, proxying `/api/ws` to
+`bun run local` serves the production Vite build from `dist/` together with the WebSocket
+backend on `http://localhost:3000`. For hot-reload UI work, keep `bun run local` running for
+the backend and start `bun run dev` (Vite on `http://localhost:5173`, proxying `/api/ws` to
 port 3000).

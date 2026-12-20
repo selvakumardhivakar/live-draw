@@ -28,7 +28,7 @@ especially on phones (including iOS Safari behavior) and in isolated rooms.
      && node --check src/board/formatters.js && node --check src/board/boilerplates.js \
      && node --check server/protocol.js && node --check server/store.js \
      && node --check server/room-core.js && node --check api/ws.js && node --check dev.js
-   npm run build
+   bun run build
    ```
 4. Confirm every element ID/selector used by `src/board/engine.js` and `src/components/`
    exists in the rendered React UI (`src/App.jsx` + `src/components/` + `index.html`).
@@ -47,12 +47,12 @@ especially on phones (including iOS Safari behavior) and in isolated rooms.
 ```sh
 # stop stale dev servers first
 pkill -f "node dev.js" 2>/dev/null
-npm run build
-npm run local
+bun run build
+bun run local
 ```
 
-For UI hot-reload work, keep `npm run local` running for the backend and start
-`npm run dev` (Vite on `http://localhost:5173`, proxying `/api/ws` to port 3000).
+For UI hot-reload work, keep `bun run local` running for the backend and start
+`bun run dev` (Vite on `http://localhost:5173`, proxying `/api/ws` to port 3000).
 
 Use `http://localhost:3000`. Local teacher password is `teach123` (unless
 `TEACHER_KEY` overrides it). Test URLs:

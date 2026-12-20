@@ -23,7 +23,7 @@ const INDEX = path.join(DIST, 'index.html');
 function sendIndex(res) {
   if (!fs.existsSync(INDEX)) {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end('Build output not found. Run "npm run build" first.');
+    res.end('Build output not found. Run "bun run build" first.');
     return;
   }
   res.writeHead(200, { 'content-type': TYPES['.html'] });
