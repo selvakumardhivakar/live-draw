@@ -11,8 +11,10 @@ const BOARD = 'notepad:board', CHANNEL = 'notepad:events', WATCHERS = 'notepad:w
 const STORE_VERSION = 3;
 const DEFAULT_ROOM = 'main';
 const ROOM_RE = /^\d{1,12}$/;
-const SAVE_TYPES = new Set(['init', 'add', 'items', 'update', 'remove', 'view', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
-const ALLOWED = new Set(['init', 'add', 'items', 'update', 'remove', 'draft', 'pts', 'view', 'leave', 'laser', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename']);
+const SAVE_TYPES = new Set(['init', 'add', 'items', 'update', 'remove', 'view', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename', 'code-open', 'code-lang', 'code']);
+const ALLOWED = new Set(['init', 'add', 'items', 'update', 'remove', 'draft', 'pts', 'view', 'leave', 'laser', 'sheet-new', 'sheet-cur', 'sheet-del', 'sheet-rename', 'code-open', 'code-lang', 'code', 'code-cursor']);
+const CODE_LANGS = ['cpp', 'java', 'python'];
+const CODE_MAX = 200000;
 
 const cleanRoom = (raw) => {
   const room = String(raw || '').trim();
@@ -54,6 +56,18 @@ const cleanView = (v) => {
 };
 
 const cleanItems = (list) => (Array.isArray(list) ? list.filter((it) => it && typeof it === 'object' && !Array.isArray(it)) : []);
+const blankCode = () => ({ open: false, lang: 'cpp', docs: { cpp: '', java: '', python: '' } });
+const cleanCode = (raw) => {
+  const out = blankCode();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  out.open = !!raw.open;
+  if (CODE_LANGS.includes(raw.lang)) out.lang = raw.lang;
+  const docs = raw.docs && typeof raw.docs === 'object' && !Array.isArray(raw.docs) ? raw.docs : {};
+  for (const lang of CODE_LANGS) {
+    if (typeof docs[lang] === 'string') out.docs[lang] = docs[lang].slice(0, CODE_MAX);
+  }
+  return out;
+};
 const cleanItemPatch = (item, raw) => {
   if (!item || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const patch = {};
@@ -112,11 +126,11 @@ function normalize(raw) {
     if (!sheets.length) sheets.push(newSheet('Sheet 1'));
     dedupeIds(sheets);
     const cur = sheets.some((s) => s.id === raw.cur) ? raw.cur : sheets[0].id;
-    return { sheets, cur, rev };
+    return { sheets, cur, rev, code: cleanCode(raw.code) };
   }
   if (Array.isArray(raw.items)) {
     const sheet = { id: 'sheet-1', name: 'Sheet 1', items: cleanItems(raw.items), view: cleanView(raw.view) };
-    return { sheets: [sheet], cur: sheet.id, rev };
+    return { sheets: [sheet], cur: sheet.id, rev, code: cleanCode(raw.code) };
   }
   if (Array.isArray(raw.pages)) {
     const sheets = [];
@@ -130,7 +144,7 @@ function normalize(raw) {
       });
     }
     if (!sheets.length) sheets.push(newSheet('Sheet 1'));
-    return { sheets, cur: sheets[0].id, rev: rev || 1 };
+    return { sheets, cur: sheets[0].id, rev: rev || 1, code: cleanCode(raw.code) };
   }
   return null;
 }
@@ -140,6 +154,7 @@ const storedBoard = (b) => ({
   sheets: (b.sheets || []).map((s) => ({ id: s.id, name: s.name, items: s.items || [], view: s.view || null })),
   cur: b.cur,
   rev: b.rev || 0,
+  code: cleanCode(b.code),
 });
 const activeSheet = (b) => {
   if (!b || !Array.isArray(b.sheets) || !b.sheets.length) return null;
@@ -235,15 +250,17 @@ function apply(board, m) {
       cur,
       rev: Number.isFinite(Number(m.rev)) ? Math.max(0, Math.floor(Number(m.rev))) : 0,
       draft: null,
+      code: cleanCode(m.code),
     };
   }
-  if (m.t === 'laser') return board || { sheets: [newSheet('Sheet 1')], cur: null, rev: 0, draft: null };
+  if (m.t === 'laser') return board || { sheets: [newSheet('Sheet 1')], cur: null, rev: 0, draft: null, code: blankCode() };
 
   const b = board && Array.isArray(board.sheets) && board.sheets.length
     ? board
-    : { sheets: [newSheet('Sheet 1')], cur: null, rev: 0, draft: null };
+    : { sheets: [newSheet('Sheet 1')], cur: null, rev: 0, draft: null, code: blankCode() };
   if (!b.sheets.some((s) => s.id === b.cur)) b.cur = b.sheets[0].id;
   if (!('draft' in b)) b.draft = null;
+  if (!b.code) b.code = blankCode();
   const active = activeSheet(b);
 
   if (m.t === 'add') {
@@ -331,6 +348,20 @@ function apply(board, m) {
         b.rev = nextRev(m.rev, b.rev);
       }
     }
+  } else if (m.t === 'code-open') {
+    b.code = cleanCode(b.code);
+    b.code.open = !!m.open;
+  } else if (m.t === 'code-lang') {
+    if (CODE_LANGS.includes(m.lang)) {
+      b.code = cleanCode(b.code);
+      b.code.lang = m.lang;
+    }
+  } else if (m.t === 'code') {
+    if (CODE_LANGS.includes(m.lang) && typeof m.text === 'string') {
+      b.code = cleanCode(b.code);
+      b.code.lang = m.lang;
+      b.code.docs[m.lang] = m.text.slice(0, CODE_MAX);
+    }
   }
   return b;
 }
@@ -338,7 +369,7 @@ function apply(board, m) {
 function outgoing(board, m) {
   const active = activeSheet(board);
   const cur = board.cur;
-  if (m.t === 'init') return { t: 'init', sheets: publicSheets(board), cur, view: active?.view || null, rev: board.rev };
+  if (m.t === 'init') return { t: 'init', sheets: publicSheets(board), cur, view: active?.view || null, rev: board.rev, code: cleanCode(board.code) };
   if (m.t === 'add') return { t: 'add', item: m.item, sheet: cur, rev: board.rev };
   if (m.t === 'items') return { t: 'items', items: active?.items || [], sheet: cur, rev: board.rev };
   if (m.t === 'update') {
@@ -370,6 +401,14 @@ function outgoing(board, m) {
   }
   if (m.t === 'sheet-cur') return { t: 'sheet-cur', id: cur, view: active?.view || null, rev: board.rev };
   if (m.t === 'sheet-del') return { t: 'sheet-del', id: m.id, cur, view: active?.view || null, rev: board.rev };
+  if (m.t === 'code-open') return { t: 'code-open', open: !!board.code?.open };
+  if (m.t === 'code-lang') return { t: 'code-lang', lang: board.code?.lang || 'cpp' };
+  if (m.t === 'code') {
+    const lang = board.code?.lang || 'cpp';
+    const line = Math.max(1, Math.min(100000, Math.floor(Number(m.line)) || 1));
+    const col = Math.max(1, Math.min(1000, Math.floor(Number(m.col)) || 1));
+    return { t: 'code', lang, text: board.code?.docs?.[lang] ?? '', line, col };
+  }
   return null;
 }
 
@@ -415,6 +454,7 @@ async function handle(ws, data) {
       sheets: b ? publicSheets(b) : [],
       cur: b?.cur || null,
       view: active?.view || null,
+      code: cleanCode(b?.code),
       empty: !b || b.rev === 0,
     });
     return count(ws.room);
@@ -428,6 +468,13 @@ async function handle(ws, data) {
     return count(ws.room);
   }
   if (!ALLOWED.has(m.t)) return;
+  if (m.t === 'code-cursor') {
+    const lang = CODE_LANGS.includes(m.lang) ? m.lang : 'cpp';
+    const line = Math.max(1, Math.min(100000, Math.floor(Number(m.line)) || 1));
+    const col = Math.max(1, Math.min(1000, Math.floor(Number(m.col)) || 1));
+    await publish(ws.room, { msg: { t: 'code-cursor', lang, line, col } });
+    return;
+  }
 
   ws.board = apply(ws.board, m);
   const out = outgoing(ws.board, m);
@@ -452,6 +499,7 @@ wss.on('connection', (ws, req) => {
       cur: board?.cur || null,
       view: active?.view || null,
       rev: board?.rev || 0,
+      code: cleanCode(board?.code),
     });
     await count(ws.room);
   }).catch(logError);

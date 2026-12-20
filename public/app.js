@@ -61,6 +61,29 @@
   let key = '';
   try { key = sessionStorage.getItem('livenote-key') || ''; } catch (e) {}
 
+  /* ---------- live code editor state ---------- */
+  const CODE_LANGS = ['cpp', 'java', 'python'];
+  const CODE_LABELS = { cpp: 'C++', java: 'Java', python: 'Python' };
+  const CODE_MONACO = { cpp: 'cpp', java: 'java', python: 'python' };
+  const CODE_MAX = 200000;
+  function blankCode() { return { open: false, lang: 'cpp', docs: { cpp: '', java: '', python: '' } }; }
+  function cleanCode(raw) {
+    const out = blankCode();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    out.open = !!raw.open;
+    if (CODE_LANGS.includes(raw.lang)) out.lang = raw.lang;
+    const docs = raw.docs && typeof raw.docs === 'object' && !Array.isArray(raw.docs) ? raw.docs : {};
+    for (const lang of CODE_LANGS) {
+      if (typeof docs[lang] === 'string') out.docs[lang] = docs[lang].slice(0, CODE_MAX);
+    }
+    return out;
+  }
+  let codeState = blankCode();
+  let codeEditor = null, codeModels = null, codeMonaco = null;
+  let codeLoadPromise = null, codeFallbackMode = false, codeApplying = false;
+  let codeSendTimer = 0, codeCursorTimer = 0;
+  let codeCursor = { lang: 'cpp', line: 1, col: 1 };
+
   /* ---------- saved copy (used as a backup / when the server board is empty) ---------- */
   function cleanClientSheet(raw, n) {
     if (!raw || typeof raw !== 'object') return null;
@@ -1301,6 +1324,305 @@
       window.history.replaceState(null, '', u.toString());
     } catch (e) {}
   }
+
+  /* ---------- live code editor (Monaco, teacher -> students) ---------- */
+  const MONACO_VERSION = '0.52.2';
+  const MONACO_BASE = 'https://cdn.jsdelivr.net/npm/monaco-editor@' + MONACO_VERSION + '/min/vs';
+  function codeTextFor(lang) { return (codeState.docs && codeState.docs[lang]) || ''; }
+  function codeEditorText() {
+    if (codeEditor && codeModels && codeModels[codeState.lang]) return codeModels[codeState.lang].getValue();
+    if (codeFallbackMode) return $('codeFallback').value;
+    return codeTextFor(codeState.lang);
+  }
+  function codeTabButtons() { return document.querySelectorAll('#codeTabs button[data-lang]'); }
+  function renderCodeTabs() {
+    codeTabButtons().forEach((b) => {
+      const on = b.dataset.lang === codeState.lang;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+  function renderCodeMode() {
+    const live = !isViewer;
+    const mode = $('codeMode');
+    if (!mode) return;
+    mode.textContent = live ? 'Editing live' : 'Following teacher';
+    mode.classList.toggle('live', live);
+    $('codeBtn').title = live ? 'Live code editor' : 'Watch live code';
+  }
+  function updateCodeAccess() {
+    renderCodeMode();
+    if (codeEditor) codeEditor.updateOptions({ readOnly: isViewer, domReadOnly: isViewer });
+    const fb = $('codeFallback');
+    if (fb) fb.readOnly = isViewer;
+  }
+  function renderCodePanel() {
+    const open = !!codeState.open;
+    $('codePanel').hidden = !open;
+    $('codeBtn').setAttribute('aria-pressed', open ? 'true' : 'false');
+    document.body.classList.toggle('code-open', open);
+    if (!open) return;
+    requestAnimationFrame(() => {
+      ensureMonaco().catch(() => {});
+      if (codeEditor) { try { codeEditor.layout(); } catch (e) {} }
+    });
+  }
+  function syncCodeModels() {
+    if (!codeModels || !codeMonaco) return;
+    codeApplying = true;
+    try {
+      for (const lang of CODE_LANGS) {
+        const model = codeModels[lang];
+        if (!model) continue;
+        const text = codeTextFor(lang);
+        if (model.getValue() !== text) model.setValue(text);
+        codeMonaco.editor.setModelLanguage(model, CODE_MONACO[lang]);
+      }
+    } finally { codeApplying = false; }
+  }
+  function renderCodeLang() {
+    renderCodeTabs();
+    if (codeEditor && codeModels) {
+      const model = codeModels[codeState.lang];
+      if (model && codeEditor.getModel() !== model) codeEditor.setModel(model);
+      codeEditor.updateOptions({ readOnly: isViewer, domReadOnly: isViewer });
+      if (model) codeMonaco.editor.setModelLanguage(model, CODE_MONACO[codeState.lang]);
+      if (codeState.open) requestAnimationFrame(() => {
+        try {
+          codeEditor.layout();
+          if (isViewer) revealCodeCursor(codeCursor);
+        } catch (e) {}
+      });
+    }
+    if (codeFallbackMode) $('codeFallback').value = codeTextFor(codeState.lang);
+  }
+  function applyCodeState(raw) {
+    codeState = cleanCode(raw);
+    syncCodeModels();
+    renderCodeLang();
+    renderCodePanel();
+    updateCodeAccess();
+  }
+  function setCodeOpen(open, broadcast) {
+    open = !!open;
+    const visible = !$('codePanel').hidden;
+    if (open === codeState.open && visible === open) { renderCodePanel(); return; }
+    if (!open) sendCodeNow();
+    codeState.open = open;
+    if (broadcast && !isViewer) send({ t: 'code-open', open });
+    renderCodePanel();
+  }
+  function setCodeLang(lang, broadcast) {
+    if (!CODE_LANGS.includes(lang) || lang === codeState.lang) { renderCodeLang(); return; }
+    sendCodeNow();
+    codeState.lang = lang;
+    if (broadcast && !isViewer) send({ t: 'code-lang', lang });
+    renderCodeLang();
+  }
+  function sendCodeNow() {
+    clearTimeout(codeSendTimer);
+    codeSendTimer = 0;
+    if (isViewer) return;
+    const lang = codeState.lang;
+    const text = codeEditorText();
+    codeState.docs[lang] = text;
+    const pos = codeCursorNow();
+    if (pos) codeCursor = { lang, line: pos.line, col: pos.col };
+    send({ t: 'code', lang, text, line: codeCursor.line, col: codeCursor.col });
+  }
+  function scheduleCodeSend() {
+    if (isViewer) return;
+    clearTimeout(codeSendTimer);
+    codeSendTimer = setTimeout(() => {
+      codeSendTimer = 0;
+      const lang = codeState.lang;
+      const text = codeEditorText();
+      codeState.docs[lang] = text;
+      const pos = codeCursorNow();
+      if (pos) codeCursor = { lang, line: pos.line, col: pos.col };
+      send({ t: 'code', lang, text, line: codeCursor.line, col: codeCursor.col });
+    }, 140);
+  }
+  function codeCursorNow() {
+    if (!codeEditor) return null;
+    try {
+      const p = codeEditor.getPosition();
+      return p ? { line: p.lineNumber, col: p.column } : null;
+    } catch (e) { return null; }
+  }
+  function revealCodeCursor(m) {
+    if (!m || !codeEditor || !codeModels || m.lang !== codeState.lang) return;
+    const model = codeEditor.getModel();
+    if (!model) return;
+    const line = Math.max(1, Math.min(model.getLineCount(), Math.floor(Number(m.line)) || 1));
+    const col = Math.max(1, Math.min(model.getLineMaxColumn(line), Math.floor(Number(m.col)) || 1));
+    const pos = { lineNumber: line, column: col };
+    try {
+      codeEditor.setPosition(pos);
+      codeEditor.revealPositionInCenterIfOutsideViewport(pos, codeMonaco.editor.ScrollType.Smooth);
+    } catch (e) {}
+  }
+  function useCodeFallback() {
+    codeFallbackMode = true;
+    $('codeHost').hidden = true;
+    $('codeFallback').hidden = false;
+    $('codeNote').hidden = false;
+    $('codeNote').textContent = 'Simple editor — code still syncs live.';
+    $('codeFallback').readOnly = isViewer;
+    $('codeFallback').value = codeTextFor(codeState.lang);
+  }
+  function ensureMonaco() {
+    if (codeEditor) return Promise.resolve(codeEditor);
+    if (codeFallbackMode) return Promise.resolve(null);
+    if (codeLoadPromise) return codeLoadPromise;
+    codeLoadPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        useCodeFallback();
+        reject(err || new Error('Monaco failed to load'));
+      };
+      const ok = () => {
+        if (settled) return;
+        try {
+          if (!window.monaco) throw new Error('Monaco unavailable');
+          codeMonaco = window.monaco;
+          codeModels = {};
+          for (const lang of CODE_LANGS) {
+            codeModels[lang] = codeMonaco.editor.createModel(codeTextFor(lang), CODE_MONACO[lang]);
+          }
+          codeEditor = codeMonaco.editor.create($('codeHost'), {
+            model: codeModels[codeState.lang],
+            theme: 'vs',
+            automaticLayout: true,
+            readOnly: isViewer,
+            domReadOnly: isViewer,
+            minimap: { enabled: false },
+            fontSize: 14,
+            lineHeight: 22,
+            fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+            wordWrap: 'on',
+            scrollBeyondLastLine: false,
+            smoothScrolling: true,
+            cursorBlinking: 'smooth',
+            renderLineHighlight: 'all',
+            padding: { top: 12, bottom: 12 },
+            tabSize: 4,
+            insertSpaces: true,
+            detectIndentation: false,
+            formatOnPaste: true,
+            bracketPairColorization: { enabled: true },
+            guides: { bracketPairs: true },
+            scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
+            overviewRulerLanes: 0,
+            hideCursorInOverviewRuler: true,
+            quickSuggestions: true,
+          });
+          codeEditor.onDidChangeModelContent(() => {
+            if (codeApplying || isViewer) return;
+            const lang = codeState.lang;
+            codeState.docs[lang] = codeEditor.getValue();
+            scheduleCodeSend();
+          });
+          codeEditor.onDidChangeCursorPosition((e) => {
+            if (isViewer || codeApplying) return;
+            codeCursor = { lang: codeState.lang, line: e.position.lineNumber, col: e.position.column };
+            clearTimeout(codeCursorTimer);
+            codeCursorTimer = setTimeout(() => {
+              codeCursorTimer = 0;
+              if (isViewer || !codeEditor) return;
+              send({ t: 'code-cursor', lang: codeCursor.lang, line: codeCursor.line, col: codeCursor.col });
+            }, 80);
+          });
+          $('codeHost').hidden = false;
+          $('codeFallback').hidden = true;
+          $('codeNote').hidden = true;
+          updateCodeAccess();
+          setTimeout(() => {
+            try {
+              codeEditor.layout();
+              if (isViewer) revealCodeCursor(codeCursor);
+            } catch (e) {}
+          }, 0);
+          settled = true;
+          resolve(codeEditor);
+        } catch (e) { fail(e); }
+      };
+      if (window.monaco) { ok(); return; }
+      try {
+        window.MonacoEnvironment = {
+          getWorkerUrl() {
+            const proxy = 'self.MonacoEnvironment={baseUrl:' + JSON.stringify(MONACO_BASE.replace(/\/vs$/, '/')) + '};' +
+              'importScripts(' + JSON.stringify(MONACO_BASE + '/base/worker/workerMain.js') + ');';
+            return URL.createObjectURL(new Blob([proxy], { type: 'text/javascript' }));
+          },
+        };
+      } catch (e) {}
+      const s = document.createElement('script');
+      s.src = MONACO_BASE + '/loader.js';
+      s.onload = () => {
+        try {
+          window.require.config({ paths: { vs: MONACO_BASE } });
+          window.require(['vs/editor/editor.main'], ok, fail);
+        } catch (e) { fail(e); }
+      };
+      s.onerror = () => fail(new Error('Monaco loader failed'));
+      document.head.appendChild(s);
+      setTimeout(() => { if (!settled) fail(new Error('Monaco load timed out')); }, 12000);
+    });
+    return codeLoadPromise;
+  }
+  function receiveCode(m) {
+    if (m.t === 'code-open') {
+      codeState.open = !!m.open;
+      renderCodePanel();
+      return;
+    }
+    if (m.t === 'code-lang') {
+      if (CODE_LANGS.includes(m.lang)) { codeState.lang = m.lang; renderCodeLang(); }
+      return;
+    }
+    if (m.t === 'code-cursor') {
+      if (CODE_LANGS.includes(m.lang)) {
+        codeCursor = { lang: m.lang, line: Number(m.line) || 1, col: Number(m.col) || 1 };
+        if (isViewer) revealCodeCursor(codeCursor);
+      }
+      return;
+    }
+    if (m.t === 'code') {
+      if (!CODE_LANGS.includes(m.lang) || typeof m.text !== 'string') return;
+      codeState.docs[m.lang] = m.text.slice(0, CODE_MAX);
+      codeCursor = { lang: m.lang, line: Number(m.line) || 1, col: Number(m.col) || 1 };
+      if (m.lang === codeState.lang) {
+        if (codeModels && codeModels[m.lang]) {
+          const model = codeModels[m.lang];
+          if (model.getValue() !== codeState.docs[m.lang]) {
+            codeApplying = true;
+            try { model.setValue(codeState.docs[m.lang]); } finally { codeApplying = false; }
+          }
+          if (isViewer) revealCodeCursor(codeCursor);
+        } else if (codeFallbackMode && $('codeFallback').value !== codeState.docs[m.lang]) {
+          $('codeFallback').value = codeState.docs[m.lang];
+        }
+      }
+    }
+  }
+  $('codeBtn').onclick = () => setCodeOpen(!codeState.open, true);
+  $('codeClose').onclick = () => setCodeOpen(false, true);
+  codeTabButtons().forEach((b) => { b.onclick = () => setCodeLang(b.dataset.lang, true); });
+  $('codeCopy').onclick = async () => {
+    const text = codeEditorText();
+    if (!text.trim()) { toast('No code to copy yet'); return; }
+    if (await copyText(text)) toast('Code copied');
+    else toast('Could not copy code', true);
+  };
+  $('codeFallback').addEventListener('input', () => {
+    if (isViewer) return;
+    const lang = codeState.lang;
+    codeState.docs[lang] = $('codeFallback').value.slice(0, CODE_MAX);
+    scheduleCodeSend();
+  });
   let autoTeachTried = false;
   function maybeAutoTeach() {
     if (!wantTeach || autoTeachTried || !connected || !isViewer) return;
@@ -1802,6 +2124,12 @@
       '<div class="help-row"><span>Students join at</span><kbd>/room/&lt;number&gt;</kbd></div>' +
       '<div class="help-row"><span>Teach in the current room</span><kbd>Start teaching here</kbd></div>' +
       '<div class="help-row"><span>Share the current room link</span><kbd>More → Share class link</kbd></div>' +
+      '</div><div class="help-h">Live code editor</div><div class="help-list">' +
+      '<div class="help-row"><span>Open the live code editor</span><kbd>Code button (top bar)</kbd></div>' +
+      '<div class="help-row"><span>Switch language (C++, Java, Python)</span><kbd>C++ · Java · Python tabs</kbd></div>' +
+      '<div class="help-row"><span>Broadcast code to students</span><kbd>Type in the editor</kbd></div>' +
+      '<div class="help-row"><span>Copy the current code</span><kbd>Copy</kbd></div>' +
+      '<div class="help-row"><span>Students</span><kbd>Read-only live view</kbd></div>' +
       '</div><div class="dlg-actions"><button class="btn primary" type="button" data-close>Got it</button></div>'
     );
   }
@@ -1938,6 +2266,7 @@
     isViewer = !teacher;
     document.body.classList.toggle('viewer', isViewer);
     updateTeachButton();
+    updateCodeAccess();
     setTool(tool);
     updateLaserClearUI();
     updateFollowUI();
@@ -1977,6 +2306,7 @@
       sheets: sheets.map((s) => ({ id: s.id, name: s.name, items: s.items, view: validCam(s.view) })),
       cur,
       rev,
+      code: codeState,
     });
   }
 
@@ -1984,6 +2314,7 @@
     // While reconnecting as teacher we keep our local copy; role will reconcile revisions.
     if (wasTeacher && !isViewer) return;
     adoptBoard(m);
+    applyCodeState(m.code);
     const v = validCam(m.view);
     if (v) {
       teacherCam = { ...v };
@@ -2016,6 +2347,7 @@
     if (!m || typeof m !== 'object') return;
     switch (m.t) {
       case 'init': handleInit(m); break;
+      case 'code-open': case 'code-lang': case 'code': case 'code-cursor': receiveCode(m); break;
       case 'count':
         watching = Math.max(0, Number(m.n) || 0);
         updateStatus();
@@ -2038,6 +2370,7 @@
                 cur: saved.cur,
                 rev: Math.max(0, Number(saved.rev) || 0),
               });
+              applyCodeState(m.code);
               const v = validCam(activeSheet().view);
               cam = v ? rawCam(v) : { x: 0, y: 0, s: 1 };
               if (!v) fitToContent({ local: true });
@@ -2046,6 +2379,7 @@
               toast('Restored your saved board');
             } else {
               adoptBoard(m);
+              applyCodeState(m.code);
               const v = validCam(m.view);
               if (v) cam = rawCam(v);
               else if (items.length) fitToContent({ local: true });

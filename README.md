@@ -10,6 +10,13 @@ student who opens the same link sees your writing and follows your view live.
   (numbers only) or join an existing room. Students open `/room/<number>` to join that room.
   Use **More → Share class link** to copy the exact link for students. Previous rooms stay
   saved at their own paths. The plain site link (`/`) stays the main room.
+- **Live code editor** — open the **Code** button in the top bar to share syntax-highlighted
+  C++, Java, and Python alongside the drawing board. Each language keeps its own document, so
+  switching tabs never loses code. The teacher types in a Monaco editor and students see the
+  code live, read-only, including the teacher's cursor position and scrolling. The editor
+  loads from a CDN and automatically falls back to a simple text box if the CDN is blocked;
+  code still syncs live in fallback mode. Code, the open/closed state, and the active language
+  are saved per room with the board.
 - **Infinite whiteboard** — pan and zoom forever; there are no edges. A subtle dot grid moves
   with the board so you always know where you are.
 - **Multiple sheets** — open the **Sheets** chip (top-left) to add, switch, clear or delete
@@ -58,6 +65,10 @@ student who opens the same link sees your writing and follows your view live.
    **Share class link**) and only ever see and receive updates from that room. Entering an
    existing room number reopens that room. **Join room** opens any room by its number as a
    student. Board data, local saves, and sheet undo history are kept separate per room.
+6. Tap the **Code** button in the top bar to open the live code editor. Choose **C++**,
+   **Java**, or **Python** and type; students see your code appear live and follow your
+   cursor and scrolling. Students cannot edit the code, so the whole class always sees the
+   same document. Code stays saved with the room when you close the editor or reload.
 
 ### Gestures & shortcuts
 | Action | Touch / mouse | Key |
@@ -81,9 +92,12 @@ student who opens the same link sees your writing and follows your view live.
 | Fullscreen | fullscreen button | `F` |
 | Undo / redo | top-bar buttons | `Ctrl/⌘+Z` / `Ctrl/⌘+Shift+Z` or `Ctrl/⌘+Y` |
 | Finish a text note | tap outside / switch tools | `Ctrl/⌘+Enter` (Esc cancels an empty note) |
+| Live code editor | **Code** button in the top bar | — |
 
 Text notes support multiple lines; press `Tab` for indentation and use the `Aa` button in the
-dock to switch between proportional and monospace text.
+dock to switch between proportional and monospace text. The live code editor opens as a side
+panel on larger screens and as a full-width panel below the top bar on phones, with separate
+documents for C++, Java, and Python.
 
 ## Deploy to Vercel
 1. In this folder run `npx vercel` (log in, accept defaults; framework: Other), or push to
@@ -95,10 +109,10 @@ dock to switch between proportional and monospace text.
 4. Redeploy with `npx vercel --prod` (or **Redeploy** in the dashboard).
 
 Share a room's class link (More → Share class link) with its students; they only watch.
-Board content and the last camera position are stored per room in Redis for 7 days and
-refreshed whenever that room's board changes. Room links use the path `/room/<number>`, where
-the number is chosen by the teacher (1–12 digits). Each room's board is stored separately, so
-classes do not share or overwrite each other's content.
+Board content, code-editor documents, and the last camera position are stored per room in
+Redis for 7 days and refreshed whenever that room's board changes. Room links use the path
+`/room/<number>`, where the number is chosen by the teacher (1–12 digits). Each room's board
+is stored separately, so classes do not share or overwrite each other's content.
 
 ### Notes
 - WebSockets require Fluid compute (the default for projects created after April 2025).
@@ -112,6 +126,10 @@ classes do not share or overwrite each other's content.
   `/room/<number>` (rewritten to `index.html` by `vercel.json`); invalid or missing room
   numbers fall back to the main room, preserving the original single-board link at `/`.
   Teachers can create or join a room from the **Create / Join room** menu in the top bar.
+- Code editor live messages (`code-open`, `code-lang`, `code`, `code-cursor`) are accepted
+  only from the room's teacher. Monaco Editor `0.52.2` is loaded from jsDelivr; if loading
+  fails or is blocked, the editor automatically uses a plain read-only/multi-line fallback
+  that keeps syncing code live.
 
 ## Run locally
 ```bash
