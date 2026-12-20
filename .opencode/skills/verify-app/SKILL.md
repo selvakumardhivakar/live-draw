@@ -22,13 +22,18 @@ especially on phones (including iOS Safari behavior) and in isolated rooms.
 1. Inspect the changes: `git status --short` and `git diff --stat`.
 2. List the affected flows and likely regressions (for example: new shortcut, new overlay,
    new form field, changed z-index, changed WebSocket payload, or new persisted state).
-3. Run syntax checks:
+3. Run syntax checks and a production build:
    ```sh
-   node --check public/app.js && node --check api/ws.js
+   node --check src/board/engine.js && node --check src/board/constants.js \
+     && node --check src/board/formatters.js && node --check src/board/boilerplates.js \
+     && node --check server/protocol.js && node --check server/store.js \
+     && node --check server/room-core.js && node --check api/ws.js && node --check dev.js
+   npm run build
    ```
-4. Confirm every element ID/selector used by `public/app.js` exists in `public/index.html`.
+4. Confirm every element ID/selector used by `src/board/engine.js` and `src/components/`
+   exists in the rendered React UI (`src/App.jsx` + `src/components/` + `index.html`).
 5. For any new input/textarea, confirm it remains editable on iOS:
-   - `public/index.html` disables selection on `body`; inputs/textareas must explicitly
+   - `src/styles/app.css` disables selection on `body`; inputs/textareas must explicitly
      override with `-webkit-user-select: text; user-select: text;`.
    - Inputs on phones should use at least `font-size: 16px` to avoid Safari zoom.
    - Be suspicious of `<input>` / `<textarea>` rules that omit the user-select override
@@ -42,8 +47,12 @@ especially on phones (including iOS Safari behavior) and in isolated rooms.
 ```sh
 # stop stale dev servers first
 pkill -f "node dev.js" 2>/dev/null
+npm run build
 npm run local
 ```
+
+For UI hot-reload work, keep `npm run local` running for the backend and start
+`npm run dev` (Vite on `http://localhost:5173`, proxying `/api/ws` to port 3000).
 
 Use `http://localhost:3000`. Local teacher password is `teach123` (unless
 `TEACHER_KEY` overrides it). Test URLs:
@@ -60,6 +69,8 @@ Use `http://localhost:3000`. Local teacher password is `teach123` (unless
   - `test-rooms.mjs` — room menu, create/join, room isolation, share links.
   - `test-code.mjs` — Monaco load, live code sync, language tabs, persistence, cursor
     following, CDN fallback.
+  - `test-editor-controls.mjs` — boilerplates, format, font size, theme, mobile layout,
+    preference persistence, fallback controls.
 - If the suites are unavailable, reproduce the same flows in a browser with
   Playwright/Chrome or manually. Do not skip regression coverage.
 
@@ -91,6 +102,9 @@ Collect console errors and `pageerror` events; finish with zero unexpected error
    - Shapes, text add/edit/move/duplicate/delete, images add/move/resize/replace/delete.
    - Laser pointer fades and is not persisted; red laser marks persist and clear only red
      marks; undo/redo works per sheet.
+   - Board background White / Light gray / Black switches from **More**, syncs to viewers,
+     persists on reload, and adapts ink/swatches/text/selection for contrast without
+     mutating stored item colours (dark ink turns light on Black and returns on light boards).
    - Pan/zoom/fit; viewer follows teacher camera, manual pan shows Follow teacher.
 
 3. **Sheets**

@@ -1,5 +1,5 @@
 /* Boilerplate code sets for the live code editor (C++, Java, Python). */
-window.CODE_BOILERPLATES = {
+export const CODE_BOILERPLATES = {
   array: {
     label: 'Array & Strings',
     cpp: `#include <algorithm>
@@ -843,3 +843,5 @@ if __name__ == "__main__":
 `,
   },
 };
+
+export default CODE_BOILERPLATES;
