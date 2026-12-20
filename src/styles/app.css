@@ -1,19 +1,3 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Live Board">
-<title>Live Board — Infinite Whiteboard</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="manifest" href="/manifest.webmanifest">
-<style>
 :root{
   --ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--soft:#f1f5f9;
   --accent:#2563eb;--accent-dark:#1d4ed8;--danger:#dc2626;
@@ -24,7 +8,7 @@
 [hidden]{display:none!important}
 html,body{height:100%;overflow:hidden}
 body{
-  position:fixed;inset:0;background:#fff;color:var(--ink);
+  position:fixed;inset:0;background:#eef1f5;color:var(--ink);
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,system-ui,sans-serif;
   overscroll-behavior:none;-webkit-user-select:none;user-select:none;
 }
@@ -39,7 +23,12 @@ svg.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;str
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* ---------- canvas ---------- */
-#stage{position:fixed;inset:0;z-index:0;background:#fff;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#stage{position:fixed;inset:0;z-index:0;background:#eef1f5;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body[data-bg="white"]{background:#fff}
+body[data-bg="white"] #stage{background:#fff}
+body[data-bg="black"]{background:#0b0f17}
+body[data-bg="black"] #stage{background:#0b0f17}
+body[data-bg="black"] #editor{background:rgba(96,165,250,.14);border-color:#60a5fa}
 #stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
 #bg{pointer-events:none}
 #ink{cursor:crosshair}
@@ -123,6 +112,7 @@ body.dragging #ink{cursor:grabbing}
 
 .menu{
   position:absolute;top:calc(100% + 12px);right:-2px;width:244px;padding:6px;z-index:60;
+  max-height:calc(100dvh - 82px - env(safe-area-inset-top,0px));overflow-y:auto;overscroll-behavior:contain;
   background:#fff;border:1px solid rgba(15,23,42,.08);border-radius:15px;
   box-shadow:0 20px 46px rgba(15,23,42,.22),0 2px 6px rgba(15,23,42,.06);
 }
@@ -139,6 +129,19 @@ body.dragging #ink{cursor:grabbing}
 .menu button.danger:hover{background:#fef2f2}
 .menu button.laser-clear-item svg{color:#dc2626}
 .menu-sep{height:1px;background:var(--line);margin:5px 6px}
+.menu-bg{padding:5px 5px 7px}
+.menu-bg-label{display:block;font-size:10.5px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:#64748b;margin:0 3px 6px}
+.menu-bg-opts{display:flex;gap:5px}
+.menu .bg-opt{
+  flex:1 1 0;width:auto;height:auto;min-width:0;padding:5px 3px 4px;border-radius:9px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  background:var(--soft);color:#475569;font-size:11px;font-weight:650;text-align:center;
+  border:1.5px solid transparent;transition:background .12s,border-color .12s,color .12s;
+}
+.menu .bg-opt:hover{background:#e2e8f0;color:var(--ink)}
+.menu .bg-opt.on{background:#eff6ff;border-color:#93c5fd;color:var(--accent-dark)}
+.menu .bg-opt>span{flex:none;white-space:nowrap}
+.bg-swatch{width:18px;height:18px;border-radius:50%;background:var(--bg,#fff);box-shadow:inset 0 0 0 1px rgba(15,23,42,.22);flex:none}
 
 /* ---------- live code editor ---------- */
 #codePanel{
@@ -210,7 +213,7 @@ body.dragging #ink{cursor:grabbing}
   background:#f8fafc;color:#64748b;font-size:11px;font-weight:550;
 }
 #codePanel option{background:#fff;color:#0f172a}
-/* Editor themes for the whole panel (Monaco theme is set from app.js). */
+/* Editor themes for the whole panel (Monaco theme is set by the board engine). */
 #codePanel[data-code-theme="dark"],
 #codePanel[data-code-theme="hc"]{
   color-scheme:dark;background:#1e1e1e;border-color:rgba(148,163,184,.28);
@@ -532,230 +535,3 @@ dialog .share-link:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37
   .popover{bottom:calc(100% + 10px)}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-</style>
-</head>
-<body class="viewer">
-<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
-  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l4.1-1 10.5-10.5a2.15 2.15 0 0 0-3-3L5.1 16 4 20Z"/><path d="M14 6.6l3.4 3.4"/></symbol>
-  <symbol id="i-marker" viewBox="0 0 24 24"><path d="m9 11-5.5 5.5a1.5 1.5 0 0 0 0 2.1L5.4 20.5a1.5 1.5 0 0 0 2.1 0L13 15"/><path d="m21.5 12.5-4.6 4.6a2 2 0 0 1-2.9 0l-4.6-4.6a2 2 0 0 1 0-2.9L14 5l7.5 4.6a2 2 0 0 1 0 2.9Z"/><path d="m13 3.5-4 4"/></symbol>
-  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7.5 20.5-4.3-4.2a2 2 0 0 1 0-2.9l9.4-9.5a2 2 0 0 1 2.9 0l5.6 5.6a2 2 0 0 1 0 2.9L13.5 20.5"/><path d="M21.5 20.5h-14"/><path d="m5.2 11.4 8.7 8.6"/></symbol>
-  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V4.5h14V7"/><path d="M12 4.5v15"/><path d="M8.5 19.5h7"/></symbol>
-  <symbol id="i-line" viewBox="0 0 24 24"><path d="M5.5 18.5 18.5 5.5"/><circle cx="5.5" cy="18.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="5.5" r="1.5" fill="currentColor" stroke="none"/></symbol>
-  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5.5 18.5 18.5 5.5"/><path d="M9 5.5h9.5V15"/></symbol>
-  <symbol id="i-rect" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="2.2"/></symbol>
-  <symbol id="i-ellipse" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></symbol>
-  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.4l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/></symbol>
-  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m21 15.5-4.5-4.5L7 20"/></symbol>
-  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></symbol>
-  <symbol id="i-supereraser" viewBox="0 0 24 24"><path d="M4 20.5h10"/><path d="m7 17 8.7-8.7a2 2 0 0 1 2.8 0l1.2 1.2a2 2 0 0 1 0 2.8L13 19H9l-2-2Z"/><path d="m11.5 11 4.5 4.5"/><path d="M5 3.5v3M3.5 5h3M19 3v2.4M17.8 4.2h2.4"/></symbol>
-  <symbol id="i-sheets" viewBox="0 0 24 24"><path d="M4 7.5 12 3l8 4.5-8 4.5-8-4.5Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></symbol>
-  <symbol id="i-laser" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></symbol>
-  <symbol id="i-redlaser" viewBox="0 0 24 24"><path d="M4 20 13.2 10.8"/><circle cx="15.4" cy="8.6" r="2.2" fill="currentColor" stroke="none"/><path d="M15.4 2.5v2.1M21.5 8.6h-2.1M19.7 4.3l-1.5 1.5M19.7 12.9l-1.5-1.5"/><path d="M4 20l1.2-3.2L6.2 18 4 20Z" fill="currentColor" stroke="none"/></symbol>
-  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
-  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
-  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3.5H5.5a2 2 0 0 0-2 2V8"/><path d="M16 3.5h2.5a2 2 0 0 1 2 2V8"/><path d="M3.5 16v2.5a2 2 0 0 0 2 2H8"/><path d="M20.5 16v2.5a2 2 0 0 1-2 2H16"/><rect x="8" y="8" width="8" height="8" rx="1.6"/></symbol>
-  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3.5H5.5a2 2 0 0 0-2 2V8"/><path d="M16 3.5h2.5a2 2 0 0 1 2 2V8"/><path d="M3.5 16v2.5a2 2 0 0 0 2 2H8"/><path d="M20.5 16v2.5a2 2 0 0 1-2 2H16"/></symbol>
-  <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M8 3.5V6a2 2 0 0 1-2 2H3.5"/><path d="M21 8h-2.5a2 2 0 0 1-2-2V3.5"/><path d="M3.5 16H6a2 2 0 0 1 2 2v2.5"/><path d="M16 21v-2.5a2 2 0 0 1 2-2h3"/></symbol>
-  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol>
-  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></symbol>
-  <symbol id="i-broadcast" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6"/><path d="M15.8 8.2a5.4 5.4 0 0 1 0 7.6"/><path d="M5.3 5.3a9.5 9.5 0 0 0 0 13.4"/><path d="M18.7 5.3a9.5 9.5 0 0 1 0 13.4"/></symbol>
-  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4.2h6V7"/><path d="m6.2 7 1 13h9.6l1-13"/><path d="M10 11v5.5M14 11v5.5"/></symbol>
-  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M4.5 20h15"/></symbol>
-  <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m20.5 20.5-4.6-4.6"/><path d="M10.8 8v5.6M8 10.8h5.6"/></symbol>
-  <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m20.5 20.5-4.6-4.6"/><path d="M8 10.8h5.6"/></symbol>
-  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.7 2.7 0 1 1 3.9 2.4c-.8.4-1.3 1-1.3 1.9"/><circle cx="12" cy="16.8" r="1" fill="currentColor" stroke="none"/></symbol>
-  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
-  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 8-4.5 4 4.5 4"/><path d="m15.5 8 4.5 4-4.5 4"/><path d="M13.2 5.5 10.8 18.5"/></symbol>
-  <symbol id="i-format" viewBox="0 0 24 24"><path d="M4 6h10M4 10.5h7M4 15h5"/><path d="m18 3.5.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z" fill="currentColor" stroke="none"/><path d="m14.5 14.5 3.5 3.5"/></symbol>
-</svg>
-
-<div id="stage" aria-label="Infinite whiteboard">
-  <canvas id="bg" aria-hidden="true"></canvas>
-  <canvas id="ink" aria-label="Whiteboard drawing area"></canvas>
-  <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Text note"></textarea>
-</div>
-
-<header id="topbar" aria-label="Board controls">
-  <div class="brand" aria-hidden="true">
-    <span class="logo"><svg class="ic"><use href="#i-pen"/></svg></span>
-    <span class="brand-name">Live Board</span>
-  </div>
-  <div id="status" class="status connecting" role="status" aria-live="polite">
-    <span class="dot"></span>
-    <span id="statusText">Connecting…</span>
-    <span id="statusExtra" class="status-extra"></span>
-  </div>
-  <div class="grow"></div>
-  <button id="undo" class="icon-btn teacher-only" type="button" title="Undo (Ctrl/⌘+Z)" aria-label="Undo" disabled><svg class="ic"><use href="#i-undo"/></svg></button>
-  <button id="redo" class="icon-btn teacher-only" type="button" title="Redo (Ctrl/⌘+Shift+Z)" aria-label="Redo" disabled><svg class="ic"><use href="#i-redo"/></svg></button>
-  <button id="codeBtn" class="icon-btn code-btn" type="button" title="Live code editor" aria-label="Live code editor" aria-pressed="false"><svg class="ic"><use href="#i-code"/></svg></button>
-  <button id="fit" class="icon-btn" type="button" title="Fit board to screen (0)" aria-label="Fit board to screen"><svg class="ic"><use href="#i-fit"/></svg></button>
-  <button id="fullscreen" class="icon-btn" type="button" title="Fullscreen (F)" aria-label="Enter fullscreen" aria-pressed="false"><svg class="ic"><use id="fsIcon" href="#i-expand"/></svg></button>
-  <div class="menu-wrap">
-    <button id="more" class="icon-btn" type="button" title="More options" aria-label="More options" aria-haspopup="menu" aria-expanded="false"><svg class="ic"><use href="#i-more"/></svg></button>
-    <div id="moreMenu" class="menu" role="menu" hidden>
-      <button type="button" role="menuitem" id="zoomIn"><svg class="ic"><use href="#i-zoom-in"/></svg><span>Zoom in</span><kbd>+</kbd></button>
-      <button type="button" role="menuitem" id="zoomOut"><svg class="ic"><use href="#i-zoom-out"/></svg><span>Zoom out</span><kbd>−</kbd></button>
-      <button type="button" role="menuitem" id="menuFit"><svg class="ic"><use href="#i-fit"/></svg><span>Fit to board</span><kbd>0</kbd></button>
-      <div class="menu-sep"></div>
-      <button type="button" role="menuitem" id="shareRoom"><svg class="ic"><use href="#i-broadcast"/></svg><span>Share class link</span></button>
-      <div class="menu-sep"></div>
-      <button type="button" role="menuitem" id="newSheet" class="teacher-only"><svg class="ic"><use href="#i-sheets"/></svg><span>New sheet</span></button>
-      <button type="button" role="menuitem" id="addImage" class="teacher-only"><svg class="ic"><use href="#i-image"/></svg><span>Add image</span><kbd>I</kbd></button>
-      <button type="button" role="menuitem" id="menuClearLaser" class="teacher-only laser-clear-item" disabled><svg class="ic"><use href="#i-redlaser"/></svg><span>Clear red laser</span></button>
-      <button type="button" role="menuitem" id="save"><svg class="ic"><use href="#i-download"/></svg><span>Download PNG</span></button>
-      <button type="button" role="menuitem" id="clear" class="teacher-only danger"><svg class="ic"><use href="#i-trash"/></svg><span>Clear sheet</span></button>
-      <button type="button" role="menuitem" id="deleteSheet" class="teacher-only danger"><svg class="ic"><use href="#i-trash"/></svg><span>Delete sheet</span></button>
-      <div class="menu-sep"></div>
-      <button type="button" role="menuitem" id="helpBtn"><svg class="ic"><use href="#i-help"/></svg><span>Gestures &amp; shortcuts</span></button>
-    </div>
-  </div>
-  <div class="menu-wrap">
-    <button id="teach" class="teach-btn" type="button" title="Create or join a class room" aria-label="Create or join a class room" aria-haspopup="menu" aria-expanded="false">
-      <svg class="ic"><use id="teachIcon" href="#i-broadcast"/></svg>
-      <span id="teachLabel" class="teach-label">Create / Join room</span>
-      <svg class="ic teach-caret"><use href="#i-chevron-down"/></svg>
-    </button>
-    <div id="roomMenu" class="menu" role="menu" hidden>
-      <button type="button" role="menuitem" id="createRoom"><svg class="ic"><use href="#i-plus"/></svg><span>Create room</span></button>
-      <button type="button" role="menuitem" id="joinRoom"><svg class="ic"><use href="#i-broadcast"/></svg><span>Join room</span></button>
-      <div class="menu-sep"></div>
-      <button type="button" role="menuitem" id="teachHere"><svg class="ic"><use id="teachHereIcon" href="#i-lock"/></svg><span id="teachHereLabel">Start teaching here</span></button>
-    </div>
-  </div>
-</header>
-
-<section id="codePanel" aria-label="Live code editor" hidden>
-  <div id="codeBar">
-    <div class="code-bar-row">
-      <div class="code-tabs" id="codeTabs" role="tablist" aria-label="Programming language">
-        <button type="button" role="tab" data-lang="cpp" aria-selected="true">C++</button>
-        <button type="button" role="tab" data-lang="java" aria-selected="false">Java</button>
-        <button type="button" role="tab" data-lang="python" aria-selected="false">Python</button>
-      </div>
-      <span id="codeMode" class="code-mode">Following teacher</span>
-      <div class="grow"></div>
-      <button id="codeCopy" class="code-act" type="button" title="Copy current code" aria-label="Copy current code"><svg class="ic"><use href="#i-copy"/></svg><span>Copy</span></button>
-      <button id="codeClose" class="code-act icon-only" type="button" title="Close code editor" aria-label="Close code editor"><svg class="ic"><use href="#i-x"/></svg></button>
-    </div>
-    <div class="code-bar-row code-template-row teacher-only">
-      <label for="codeTemplate" class="code-template-label">Boilerplate</label>
-      <select id="codeTemplate" class="code-template-select" aria-label="Load boilerplate for the selected language">
-        <option value="">Choose category…</option>
-      </select>
-    </div>
-    <div class="code-bar-row code-style-row">
-      <button id="codeFormat" class="code-act teacher-only" type="button" title="Format code (Shift+Alt+F)" aria-label="Format code"><svg class="ic"><use href="#i-format"/></svg><span>Format</span></button>
-      <div class="grow"></div>
-      <label class="code-style-field"><span class="code-style-label">Size</span>
-        <select id="codeFontSize" class="code-mini-select" aria-label="Editor font size">
-          <option value="11">11px</option>
-          <option value="12">12px</option>
-          <option value="13">13px</option>
-          <option value="14" selected>14px</option>
-          <option value="15">15px</option>
-          <option value="16">16px</option>
-          <option value="18">18px</option>
-          <option value="20">20px</option>
-          <option value="22">22px</option>
-          <option value="24">24px</option>
-        </select>
-      </label>
-      <label class="code-style-field"><span class="code-style-label">Theme</span>
-        <select id="codeTheme" class="code-mini-select" aria-label="Editor theme">
-          <option value="vs" selected>Light</option>
-          <option value="vs-dark">Dark</option>
-          <option value="hc-black">High contrast</option>
-        </select>
-      </label>
-    </div>
-  </div>
-  <div id="codeHost" class="code-host"></div>
-  <textarea id="codeFallback" class="code-fallback" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Code editor" hidden></textarea>
-  <div id="codeNote" class="code-note">Loading code editor…</div>
-</section>
-
-<button id="followBtn" class="follow-pill" type="button" hidden>
-  <svg class="ic"><use href="#i-broadcast"/></svg>
-  <span>Follow teacher</span>
-</button>
-
-<button id="sheetChip" class="sheet-chip" type="button" aria-haspopup="dialog" title="Sheets">
-  <svg class="ic"><use href="#i-sheets"/></svg>
-  <span id="sheetName">Sheet 1</span>
-  <span id="sheetCount" class="sheet-count">1/1</span>
-</button>
-
-<div id="dock" class="teacher-only" role="group" aria-label="Drawing tools">
-  <div class="style-row">
-    <div class="swatches" role="group" aria-label="Ink colour">
-      <button class="sw" type="button" data-color="#111827" style="--c:#111827" aria-label="Black" aria-pressed="false" title="Black"></button>
-      <button class="sw" type="button" data-color="#dc2626" style="--c:#dc2626" aria-label="Red" aria-pressed="false" title="Red"></button>
-      <button class="sw" type="button" data-color="#2563eb" style="--c:#2563eb" aria-label="Blue" aria-pressed="false" title="Blue"></button>
-      <button class="sw" type="button" data-color="#059669" style="--c:#059669" aria-label="Green" aria-pressed="false" title="Green"></button>
-      <label class="sw custom" id="customSw" title="Custom colour">
-        <input type="color" id="color" value="#111827" aria-label="Custom colour">
-        <svg class="ic"><use href="#i-plus"/></svg>
-      </label>
-    </div>
-    <span class="divider" aria-hidden="true"></span>
-    <div class="pop-wrap">
-      <button id="sizeBtn" class="pill-btn" type="button" title="Thickness / text size" aria-label="Thickness" aria-haspopup="true" aria-expanded="false">
-        <span id="sizeDot" class="size-dot"></span><span id="sizeNum">4</span>
-      </button>
-      <div id="sizePop" class="popover" hidden>
-        <div class="pop-title"><span>Thickness</span><output id="sizeOut">4</output></div>
-        <input type="range" id="size" min="1" max="30" value="4" step="1" aria-label="Thickness">
-        <div class="size-preview" aria-hidden="true"><span id="sizePreview"></span></div>
-      </div>
-    </div>
-    <button id="clearLaser" class="pill-btn laser-clear" type="button" title="Clear red laser marks — other drawings stay" aria-label="Clear red laser marks" hidden><svg class="ic"><use href="#i-redlaser"/></svg><span class="laser-clear-label">Clear</span></button>
-    <button id="mono" class="pill-btn mono-btn" type="button" title="Monospace text (M)" aria-label="Monospace text" aria-pressed="false">Aa</button>
-  </div>
-  <div class="tool-row" role="toolbar" aria-label="Tools">
-    <button class="tool on" type="button" data-tool="pen" aria-label="Pen" aria-pressed="true" title="Pen (P)"><svg class="ic"><use href="#i-pen"/></svg><span>Pen</span></button>
-    <button class="tool" type="button" data-tool="marker" aria-label="Highlighter" aria-pressed="false" title="Highlighter (H)"><svg class="ic"><use href="#i-marker"/></svg><span>Marker</span></button>
-    <button class="tool" type="button" data-tool="eraser" aria-label="Eraser" aria-pressed="false" title="Eraser (E)"><svg class="ic"><use href="#i-eraser"/></svg><span>Eraser</span></button>
-    <button class="tool" type="button" data-tool="supereraser" aria-label="Super eraser" aria-pressed="false" title="Super eraser — wipe a big area (X)"><svg class="ic"><use href="#i-supereraser"/></svg><span>Super</span></button>
-    <button class="tool" type="button" data-tool="text" aria-label="Text" aria-pressed="false" title="Text — tap existing text to edit (T)"><svg class="ic"><use href="#i-text"/></svg><span>Text</span></button>
-    <div class="pop-wrap">
-      <button id="shapeBtn" class="tool" type="button" aria-label="Shapes" aria-pressed="false" aria-haspopup="true" aria-expanded="false" title="Shapes (L, A, R, O)">
-        <svg class="ic"><use id="shapeIcon" href="#i-line"/></svg><span id="shapeLabel">Line</span>
-      </button>
-      <div id="shapePop" class="popover" hidden>
-        <button class="shape-opt" type="button" data-shape="line" aria-label="Line" title="Line (L)"><svg class="ic"><use href="#i-line"/></svg><span>Line</span></button>
-        <button class="shape-opt" type="button" data-shape="arrow" aria-label="Arrow" title="Arrow (A)"><svg class="ic"><use href="#i-arrow"/></svg><span>Arrow</span></button>
-        <button class="shape-opt" type="button" data-shape="rect" aria-label="Rectangle" title="Rectangle (R)"><svg class="ic"><use href="#i-rect"/></svg><span>Rect</span></button>
-        <button class="shape-opt" type="button" data-shape="ellipse" aria-label="Ellipse" title="Ellipse (O)"><svg class="ic"><use href="#i-ellipse"/></svg><span>Oval</span></button>
-      </div>
-    </div>
-    <button class="tool" type="button" data-tool="laser" aria-label="Laser pointer" aria-pressed="false" title="Laser pointer — temporary live pointer (S)"><svg class="ic"><use href="#i-laser"/></svg><span>Laser</span></button>
-    <button class="tool" type="button" data-tool="redlaser" aria-label="Red laser — stays until cleared" aria-pressed="false" title="Red laser — stays on the board until you clear it (G)"><svg class="ic"><use href="#i-redlaser"/></svg><span>Red</span></button>
-    <button class="tool" type="button" id="imageBtn" aria-label="Add image" title="Add image from your device (I)"><svg class="ic"><use href="#i-image"/></svg><span>Image</span></button>
-    <button class="tool" type="button" data-tool="hand" aria-label="Move board or edit images" aria-pressed="false" title="Move board / edit images (V)"><svg class="ic"><use href="#i-hand"/></svg><span>Move</span></button>
-  </div>
-</div>
-
-<div id="imgBar" class="img-bar teacher-only" role="toolbar" aria-label="Selected image options" hidden>
-  <button type="button" id="imgReplace" title="Replace image"><svg class="ic"><use href="#i-image"/></svg><span>Replace</span></button>
-  <button type="button" id="imgDelete" class="danger" title="Delete image (Del)"><svg class="ic"><use href="#i-trash"/></svg><span>Delete</span></button>
-  <button type="button" id="imgDone" title="Done (Esc)"><svg class="ic"><use href="#i-x"/></svg><span>Done</span></button>
-</div>
-<div id="textBar" class="img-bar teacher-only" role="toolbar" aria-label="Selected text options" hidden>
-  <button type="button" id="txtEdit" title="Edit text"><svg class="ic"><use href="#i-text"/></svg><span>Edit</span></button>
-  <button type="button" id="txtDup" title="Duplicate text"><svg class="ic"><use href="#i-copy"/></svg><span>Duplicate</span></button>
-  <button type="button" id="txtDelete" class="danger" title="Delete text (Del)"><svg class="ic"><use href="#i-trash"/></svg><span>Delete</span></button>
-  <button type="button" id="txtDone" title="Done (Esc)"><svg class="ic"><use href="#i-x"/></svg><span>Done</span></button>
-</div>
-
-<input type="file" id="imageInput" accept="image/*" multiple hidden>
-<button id="fsExit" type="button" title="Exit focus mode" aria-label="Exit focus mode" hidden><svg class="ic"><use href="#i-collapse"/></svg></button>
-<dialog id="dlg" aria-labelledby="dlgTitle"></dialog>
-<div id="toast" role="status" aria-live="polite"></div>
-
-<script src="/boilerplates.js"></script>
-<script src="/app.js"></script>
-</body>
-</html>

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import server from './api/ws.js';
 
 const PORT = process.env.PORT || 3000;
-const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -15,22 +15,38 @@ const TYPES = {
   '.json': 'application/json',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.map': 'application/json',
 };
+
+const INDEX = path.join(DIST, 'index.html');
+
+function sendIndex(res) {
+  if (!fs.existsSync(INDEX)) {
+    res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Build output not found. Run "npm run build" first.');
+    return;
+  }
+  res.writeHead(200, { 'content-type': TYPES['.html'] });
+  fs.createReadStream(INDEX).pipe(res);
+}
 
 server.removeAllListeners('request');
 server.on('request', (req, res) => {
   let pathname;
-  try { pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); } catch { pathname = '/'; }
+  try {
+    pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+  } catch {
+    pathname = '/';
+  }
   if (pathname === '/') pathname = '/index.html';
-  const file = path.join(PUBLIC, pathname);
-  if (file.startsWith(PUBLIC + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+  const file = path.join(DIST, pathname);
+  if (file.startsWith(DIST + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
     res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
     fs.createReadStream(file).pipe(res);
     return;
   }
   if (!path.extname(pathname)) {
-    res.writeHead(200, { 'content-type': TYPES['.html'] });
-    fs.createReadStream(path.join(PUBLIC, 'index.html')).pipe(res);
+    sendIndex(res);
     return;
   }
   res.writeHead(404, { 'content-type': 'text/plain' });

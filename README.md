@@ -8,13 +8,13 @@ student who opens the same link sees your writing and follows your view live.
 ```mermaid
 flowchart TB
   subgraph clients["Browser clients"]
-    teacher["Teacher browser<br/>index.html + app.js<br/>Board tools + Monaco code editor"]
-    student["Student browser<br/>index.html + app.js<br/>Read-only board + read-only code"]
+    teacher["Teacher browser<br/>React UI (src/) + board engine<br/>Board tools + Monaco code editor"]
+    student["Student browser<br/>React UI (src/) + board engine<br/>Read-only board + read-only code"]
   end
 
   subgraph vercel["Vercel deployment"]
     rewrite["vercel.json rewrite<br/>/room/:room to /index.html"]
-    static["Static site<br/>public/ HTML, JS, icons"]
+    static["Vite build (dist/)<br/>HTML, JS, CSS, icons"]
     wsapi["api/ws.js<br/>Node HTTP + WebSocket server<br/>/api/ws?room=roomId"]
   end
 
@@ -42,12 +42,12 @@ flowchart TB
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| Browser client | `public/index.html`, `public/app.js` | Mobile-first UI, dual-canvas whiteboard, tools, sheets, room menu, WebSocket sync, local backup, Monaco code editor and fallback |
-| Routing / static hosting | `vercel.json`, `public/` | Serves the static app and rewrites `/room/:room` to `index.html` |
-| Realtime backend | `api/ws.js` | WebSocket endpoint `/api/ws`, teacher authentication, message validation, board state reducer, persistence, room-scoped broadcasts, watcher counts |
+| Browser client | `src/` (`App.jsx`, `components/`, `board/engine.js`, `styles/app.css`) | React UI components (top bar, dock, overlays, dialogs, live code panel) backed by an imperative board engine for the dual-canvas whiteboard, tools, sheets, room menu, WebSocket sync, local backup, Monaco code editor and fallback |
+| Routing / static hosting | `vercel.json`, `index.html`, `vite.config.js`, `public/` | Builds the React app with Vite into `dist/`, serves static assets/icons, and rewrites `/room/:room` to `index.html` |
+| Realtime backend | `api/ws.js`, `server/` | `api/ws.js` is the thin Node/Vercel WebSocket adapter for `/api/ws`; `server/protocol.js` holds pure board/code rules, `server/store.js` abstracts Redis/memory persistence and pub/sub, and `server/room-core.js` handles teacher auth, message ordering, room-scoped broadcasts, and watcher counts without depending on `ws` |
 | Redis | Upstash / any Redis URL | Board snapshot per room, pub/sub between server instances, watcher-count heartbeat |
 | Monaco CDN | jsDelivr (`monaco-editor@0.52.2`) | Syntax highlighting and editor models for C++, Java, and Python |
-| Local dev server | `dev.js` | Serves `public/` and mounts `api/ws.js` on `http://localhost:3000` |
+| Local dev server | `dev.js` | Serves the Vite build from `dist/` and mounts `api/ws.js` on `http://localhost:3000` |
 
 ### Live update flow
 
@@ -115,9 +115,10 @@ The server and client share this per-room board model:
 
 ```json
 {
-  "v": 3,
+  "v": 4,
   "rev": 42,
   "cur": "sheet-id",
+  "bg": "gray",
   "sheets": [
     { "id": "sheet-id", "name": "Sheet 1", "items": [], "view": { "x": 0, "y": 0, "s": 1 } }
   ],
@@ -134,15 +135,21 @@ The server and client share this per-room board model:
   drag draws; two fingers pan and pinch-zoom; the Move tool selects/moves/resizes images
   and selects/moves/edits/duplicates/deletes text. Each edit updates local state
   immediately and sends a compact JSON message over the WebSocket.
+- **Board background and ink visibility:** the board background is room-wide and synced to
+  students (`white`, light-gray `gray` default, or `black`). Stored ink colours keep their
+  original values; rendering adapts them for contrast against the active background, so
+  switching to the black board turns dark ink light and switching back restores the original
+  colours. Preset swatches, the thickness preview, text caret, selection handles, and PNG
+  export all use the same adaptive colours. Red laser marks stay red.
 - **Messages:** `init`, `add`, `items`, `update`, `remove`, `draft`, `pts`, `view`,
   `leave`, `laser`, `sheet-new`, `sheet-cur`, `sheet-del`, `sheet-rename`, `code-open`,
-  `code-lang`, `code`, `code-cursor`.
+  `code-lang`, `code`, `code-cursor`, `background`.
 - **Server reducer:** `api/ws.js` allows only known message types, rejects messages from
   non-teachers, sanitizes coordinates, view bounds, item fields, sheet names (60 chars), and
   code (200,000 chars per language), then updates the room board and revision.
 - **Persistence:** persistent message types (`init`, `add`, `items`, `update`, `remove`,
-  `view`, sheet operations, and code open/language/content) save the full board snapshot to
-  Redis with a 7-day TTL whenever the room changes. Ephemeral events (`draft`, `pts`,
+  `view`, sheet operations, code open/language/content, and `background`) save the full
+  board snapshot to Redis with a 7-day TTL whenever the room changes. Ephemeral events (`draft`, `pts`,
   `laser`, `code-cursor`, `leave`) are never saved.
 - **Broadcast:** after saving, the server publishes `{ room, msg }` on the Redis
   `notepad:events` channel. Every server instance subscribed to that channel delivers the
@@ -185,7 +192,7 @@ The server and client share this per-room board model:
   to initialize, the panel automatically switches to a plain synchronized `<textarea>`
   fallback with a note; live code sync, language tabs, read-only viewing, and copy still
   work in fallback mode.
-- **Boilerplates, format, font size, theme:** `public/boilerplates.js` defines 10 DSA
+- **Boilerplates, format, font size, theme:** `src/board/boilerplates.js` defines 10 DSA
   categories (Array & Strings, Linked List, Stack & Queue, Hashing, Tree, Graph, Trie, Heap,
   Dynamic Programming, Sorting & Searching) for C++, Java, and Python. The teacher's
   **Boilerplate** menu loads the selected category into the current language only (after a
@@ -259,6 +266,9 @@ The server and client share this per-room board model:
   moves sync live to students and support undo/redo.
 - **Redesigned icons & mobile controls** — crisp SVG icons, a thumb-friendly bottom tool dock,
   colour swatches, a thickness slider, shape picker, and an overflow menu.
+- **Eye-friendly board backgrounds** — switch between White, Light gray (default), and Black
+  in **More → Board background**. Ink, swatches, text, selection outlines, and PNG export
+  adapt automatically for contrast, and the background syncs to students with the room.
 - **Made for phone → big screen** — students automatically follow the teacher's camera and see
   in-progress strokes as they are drawn. On larger displays the board scales up while keeping
   everything the teacher can see in view. Students can still pan/zoom to look around; a
@@ -318,8 +328,8 @@ panel on larger screens and as a full-width panel below the top bar on phones, w
 documents for C++, Java, and Python.
 
 ## Deploy to Vercel
-1. In this folder run `npx vercel` (log in, accept defaults; framework: Other), or push to
-   GitHub and import the project at vercel.com/new.
+1. In this folder run `npx vercel` (log in, accept defaults; framework: Vite, build command
+   `npm run build`, output `dist`), or push to GitHub and import the project at vercel.com/new.
 2. In the Vercel project open **Storage**, add a **Redis** database (Upstash free tier works),
    and connect it to the project. Confirm that `REDIS_URL` or `KV_URL` appears under
    **Settings → Environment Variables** (it must start with `redis://` or `rediss://`).
@@ -337,7 +347,8 @@ is stored separately, so classes do not share or overwrite each other's content.
 - Vercel closes each connection when a function reaches its time limit. The page reconnects
   automatically; if you are teaching, it re-authenticates and restores unsynced local changes.
 - Boards saved by older versions are converted automatically: a single-board save becomes
-  Sheet 1, and each page of an old paginated board becomes its own sheet.
+  Sheet 1, each page of an old paginated board becomes its own sheet, and older saves
+  without a background use the light-gray default.
 - `TEACHER_KEY` is checked on the server; students can only watch.
 - Room isolation is enforced on the server: WebSocket connections, broadcasts, watcher
   counts, and Redis board keys are all scoped to the room number. Students visit
@@ -352,5 +363,11 @@ is stored separately, so classes do not share or overwrite each other's content.
 ## Run locally
 ```bash
 npm install
+npm run build
 npm run local
 ```
+
+`npm run local` serves the production Vite build from `dist/` together with the WebSocket
+backend on `http://localhost:3000`. For hot-reload UI work, keep `npm run local` running for
+the backend and start `npm run dev` (Vite on `http://localhost:5173`, proxying `/api/ws` to
+port 3000).
