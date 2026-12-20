@@ -65,6 +65,7 @@
   const CODE_LANGS = ['cpp', 'java', 'python'];
   const CODE_LABELS = { cpp: 'C++', java: 'Java', python: 'Python' };
   const CODE_MONACO = { cpp: 'cpp', java: 'java', python: 'python' };
+  const CODE_TEMPLATES = window.CODE_BOILERPLATES || {};
   const CODE_MAX = 200000;
   function blankCode() { return { open: false, lang: 'cpp', docs: { cpp: '', java: '', python: '' } }; }
   function cleanCode(raw) {
@@ -1328,6 +1329,198 @@
   /* ---------- live code editor (Monaco, teacher -> students) ---------- */
   const MONACO_VERSION = '0.52.2';
   const MONACO_BASE = 'https://cdn.jsdelivr.net/npm/monaco-editor@' + MONACO_VERSION + '/min/vs';
+  const CODE_PREF_KEY = 'livedraw:codePrefs';
+  const CODE_FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20, 22, 24];
+  const CODE_THEMES = ['vs', 'vs-dark', 'hc-black'];
+  const CODE_THEME_ATTR = { vs: 'light', 'vs-dark': 'dark', 'hc-black': 'hc' };
+  function loadCodePrefs() {
+    const prefs = { fontSize: 14, theme: 'vs' };
+    try {
+      const raw = JSON.parse(localStorage.getItem(CODE_PREF_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        const size = Number(raw.fontSize);
+        if (CODE_FONT_SIZES.includes(size)) prefs.fontSize = size;
+        if (CODE_THEMES.includes(raw.theme)) prefs.theme = raw.theme;
+      }
+    } catch (e) {}
+    return prefs;
+  }
+  let codePrefs = loadCodePrefs();
+  function saveCodePrefs() {
+    try { localStorage.setItem(CODE_PREF_KEY, JSON.stringify(codePrefs)); } catch (e) {}
+  }
+  function syncCodePrefUI() {
+    const panel = $('codePanel');
+    if (!panel) return;
+    panel.style.setProperty('--code-font-size', codePrefs.fontSize + 'px');
+    panel.dataset.codeTheme = CODE_THEME_ATTR[codePrefs.theme] || 'light';
+    const size = $('codeFontSize');
+    if (size) size.value = String(codePrefs.fontSize);
+    const theme = $('codeTheme');
+    if (theme) theme.value = codePrefs.theme;
+  }
+  function applyCodePrefs() {
+    syncCodePrefUI();
+    if (codeMonaco && codeMonaco.editor && codeMonaco.editor.setTheme) {
+      try { codeMonaco.editor.setTheme(codePrefs.theme); } catch (e) {}
+    }
+    if (codeEditor) {
+      try {
+        codeEditor.updateOptions({
+          fontSize: codePrefs.fontSize,
+          lineHeight: Math.round(codePrefs.fontSize * 1.55),
+        });
+        codeEditor.layout();
+      } catch (e) {}
+    }
+  }
+  function countCodeBraceDelta(line, state) {
+    let delta = 0, i = 0, quote = '';
+    while (i < line.length) {
+      const ch = line[i], next = line[i + 1];
+      if (state.inBlock) {
+        if (ch === '*' && next === '/') { state.inBlock = false; i += 2; } else i++;
+        continue;
+      }
+      if (quote) {
+        if (ch === '\\') { i += 2; continue; }
+        if (ch === quote) quote = '';
+        i++;
+        continue;
+      }
+      if (ch === '/' && next === '/') break;
+      if (ch === '/' && next === '*') { state.inBlock = true; i += 2; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
+      if (ch === '{') delta++;
+      else if (ch === '}') delta--;
+      i++;
+    }
+    return delta;
+  }
+  function formatBraceCode(text, lang) {
+    const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+    const state = { inBlock: false };
+    const out = [];
+    let depth = 0;
+    for (const raw of lines) {
+      const line = raw.replace(/[ \t]+$/, '').trimStart();
+      if (!line) { out.push(''); continue; }
+      let indent = Math.max(0, depth - (!state.inBlock && line[0] === '}' ? 1 : 0));
+      if (lang === 'cpp' && /^(public|private|protected)\s*:/.test(line)) indent = Math.max(0, depth - 1);
+      out.push('    '.repeat(indent) + line);
+      depth = Math.max(0, depth + countCodeBraceDelta(line, state));
+    }
+    const body = out.join('\n').replace(/\s+$/, '');
+    return body ? body + '\n' : '';
+  }
+  function scanPythonTriple(line, open) {
+    let triple = open || '', quote = '', i = 0;
+    while (i < line.length) {
+      const ch = line[i];
+      if (triple) {
+        if (ch === '\\') { i += 2; continue; }
+        if (line.startsWith(triple, i)) { triple = ''; i += 3; continue; }
+        i++;
+        continue;
+      }
+      if (quote) {
+        if (ch === '\\') { i += 2; continue; }
+        if (ch === quote) quote = '';
+        i++;
+        continue;
+      }
+      if (ch === '#') break;
+      if ((ch === '"' || ch === "'") && line.startsWith(ch + ch + ch, i)) {
+        triple = ch + ch + ch;
+        i += 3;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
+      i++;
+    }
+    return triple;
+  }
+  function formatPythonCode(text) {
+    const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    const levels = [0];
+    let triple = '';
+    for (const raw of lines) {
+      if (triple) {
+        out.push(raw);
+        triple = scanPythonTriple(raw, triple);
+        continue;
+      }
+      const line = raw.replace(/[ \t]+$/, '');
+      if (!line.trim()) { out.push(''); continue; }
+      const lead = line.match(/^[ \t]*/)[0];
+      let width = 0;
+      for (const ch of lead) width = ch === '\t' ? width + 4 : width + 1;
+      while (levels.length > 1 && width < levels[levels.length - 1]) levels.pop();
+      if (width > levels[levels.length - 1]) levels.push(width);
+      const body = line.trimStart();
+      out.push('    '.repeat(levels.length - 1) + body);
+      triple = scanPythonTriple(body, '');
+    }
+    const body = out.join('\n').replace(/\s+$/, '');
+    return body ? body + '\n' : '';
+  }
+  function formatCodeText(text, lang) {
+    return lang === 'python' ? formatPythonCode(text) : formatBraceCode(text, lang);
+  }
+  function formatCurrentCode() {
+    if (isViewer) return;
+    const lang = codeState.lang;
+    const before = codeEditorText();
+    if (!before.trim()) { toast('Nothing to format'); return; }
+    const after = formatCodeText(before, lang);
+    if (after === before) { toast('Code is already formatted'); return; }
+    if (codeEditor && codeModels && codeModels[lang]) {
+      const model = codeModels[lang];
+      let pos = null, view = null;
+      try { pos = codeEditor.getPosition(); view = codeEditor.saveViewState(); } catch (e) {}
+      try {
+        codeEditor.pushUndoStop();
+        codeEditor.executeEdits('format-code', [{ range: model.getFullModelRange(), text: after }]);
+        codeEditor.pushUndoStop();
+        if (pos) {
+          const line = Math.min(pos.lineNumber, model.getLineCount());
+          codeEditor.setPosition({ lineNumber: line, column: Math.min(pos.column, model.getLineMaxColumn(line)) });
+        }
+        if (view) codeEditor.restoreViewState(view);
+      } catch (e) {}
+      codeState.docs[lang] = model.getValue();
+      sendCodeNow();
+    } else if (codeFallbackMode) {
+      const fb = $('codeFallback');
+      fb.value = after;
+      codeState.docs[lang] = after;
+      fb.dispatchEvent(new Event('input', { bubbles: true }));
+      sendCodeNow();
+    } else {
+      codeState.docs[lang] = after;
+      sendCodeNow();
+    }
+    toast('Formatted ' + CODE_LABELS[lang]);
+  }
+  let codeFormatRegistered = false;
+  function registerCodeFormatting() {
+    if (codeFormatRegistered || !codeMonaco || !codeMonaco.languages) return;
+    codeFormatRegistered = true;
+    for (const lang of CODE_LANGS) {
+      try {
+        codeMonaco.languages.registerDocumentFormattingEditProvider(CODE_MONACO[lang], {
+          provideDocumentFormattingEdits(model) {
+            if (isViewer) return [];
+            const before = model.getValue();
+            const after = formatCodeText(before, lang);
+            if (after === before) return [];
+            return [{ range: model.getFullModelRange(), text: after }];
+          },
+        });
+      } catch (e) {}
+    }
+  }
   function codeTextFor(lang) { return (codeState.docs && codeState.docs[lang]) || ''; }
   function codeEditorText() {
     if (codeEditor && codeModels && codeModels[codeState.lang]) return codeModels[codeState.lang].getValue();
@@ -1350,11 +1543,59 @@
     mode.classList.toggle('live', live);
     $('codeBtn').title = live ? 'Live code editor' : 'Watch live code';
   }
+  function codeTemplateOptions() {
+    const sel = $('codeTemplate');
+    if (!sel || sel.dataset.ready === '1') return sel;
+    for (const [key, tpl] of Object.entries(CODE_TEMPLATES)) {
+      if (!tpl || typeof tpl.label !== 'string') continue;
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = tpl.label;
+      sel.appendChild(opt);
+    }
+    sel.dataset.ready = '1';
+    return sel;
+  }
+  function loadCodeTemplate(key) {
+    if (isViewer) return;
+    const tpl = CODE_TEMPLATES[key];
+    if (!tpl || typeof tpl[codeState.lang] !== 'string') return;
+    const lang = codeState.lang;
+    const text = tpl[lang];
+    const current = codeEditorText();
+    if (current.trim() && !confirm('Replace the current ' + CODE_LABELS[lang] + ' code with the ' + tpl.label + ' boilerplate?')) return;
+    clearTimeout(codeSendTimer);
+    codeSendTimer = 0;
+    codeApplying = true;
+    try {
+      codeState.docs[lang] = text;
+      if (codeModels && codeModels[lang] && codeModels[lang].getValue() !== text) {
+        codeModels[lang].setValue(text);
+      }
+      if (codeFallbackMode) {
+        $('codeFallback').value = text;
+        $('codeFallback').scrollTop = 0;
+      }
+      if (codeEditor) {
+        try {
+          codeEditor.setPosition({ lineNumber: 1, column: 1 });
+          codeEditor.revealLine(1);
+        } catch (e) {}
+      }
+    } finally { codeApplying = false; }
+    codeCursor = { lang, line: 1, col: 1 };
+    send({ t: 'code', lang, text, line: 1, col: 1 });
+    toast('Loaded ' + tpl.label + ' boilerplate (' + CODE_LABELS[lang] + ')');
+  }
   function updateCodeAccess() {
     renderCodeMode();
     if (codeEditor) codeEditor.updateOptions({ readOnly: isViewer, domReadOnly: isViewer });
     const fb = $('codeFallback');
     if (fb) fb.readOnly = isViewer;
+    const tpl = $('codeTemplate');
+    if (tpl) tpl.disabled = isViewer;
+    const fmt = $('codeFormat');
+    if (fmt) fmt.disabled = isViewer;
   }
   function renderCodePanel() {
     const open = !!codeState.open;
@@ -1494,13 +1735,13 @@
           }
           codeEditor = codeMonaco.editor.create($('codeHost'), {
             model: codeModels[codeState.lang],
-            theme: 'vs',
+            theme: codePrefs.theme,
             automaticLayout: true,
             readOnly: isViewer,
             domReadOnly: isViewer,
             minimap: { enabled: false },
-            fontSize: 14,
-            lineHeight: 22,
+            fontSize: codePrefs.fontSize,
+            lineHeight: Math.round(codePrefs.fontSize * 1.55),
             fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
             wordWrap: 'on',
             scrollBeyondLastLine: false,
@@ -1535,6 +1776,8 @@
               send({ t: 'code-cursor', lang: codeCursor.lang, line: codeCursor.line, col: codeCursor.col });
             }, 80);
           });
+          registerCodeFormatting();
+          applyCodePrefs();
           $('codeHost').hidden = false;
           $('codeFallback').hidden = true;
           $('codeNote').hidden = true;
@@ -1623,6 +1866,33 @@
     codeState.docs[lang] = $('codeFallback').value.slice(0, CODE_MAX);
     scheduleCodeSend();
   });
+  const codeTemplateSelect = codeTemplateOptions();
+  if (codeTemplateSelect) {
+    codeTemplateSelect.addEventListener('change', () => {
+      const key = codeTemplateSelect.value;
+      codeTemplateSelect.value = '';
+      if (key) loadCodeTemplate(key);
+    });
+  }
+  syncCodePrefUI();
+  const codeFontSelect = $('codeFontSize');
+  if (codeFontSelect) codeFontSelect.addEventListener('change', () => {
+    const size = Number(codeFontSelect.value);
+    if (!CODE_FONT_SIZES.includes(size)) { syncCodePrefUI(); return; }
+    codePrefs.fontSize = size;
+    saveCodePrefs();
+    applyCodePrefs();
+  });
+  const codeThemeSelect = $('codeTheme');
+  if (codeThemeSelect) codeThemeSelect.addEventListener('change', () => {
+    const theme = codeThemeSelect.value;
+    if (!CODE_THEMES.includes(theme)) { syncCodePrefUI(); return; }
+    codePrefs.theme = theme;
+    saveCodePrefs();
+    applyCodePrefs();
+  });
+  const codeFormatBtn = $('codeFormat');
+  if (codeFormatBtn) codeFormatBtn.addEventListener('click', formatCurrentCode);
   let autoTeachTried = false;
   function maybeAutoTeach() {
     if (!wantTeach || autoTeachTried || !connected || !isViewer) return;
@@ -2127,6 +2397,10 @@
       '</div><div class="help-h">Live code editor</div><div class="help-list">' +
       '<div class="help-row"><span>Open the live code editor</span><kbd>Code button (top bar)</kbd></div>' +
       '<div class="help-row"><span>Switch language (C++, Java, Python)</span><kbd>C++ · Java · Python tabs</kbd></div>' +
+      '<div class="help-row"><span>Load DSA starter code</span><kbd>Boilerplate menu</kbd></div>' +
+      '<div class="help-row"><span>Boilerplate categories</span><kbd>Array &amp; Strings · Linked List · Tree · Graph · Trie · more</kbd></div>' +
+      '<div class="help-row"><span>Format the current code</span><kbd>Format · Shift+Alt+F</kbd></div>' +
+      '<div class="help-row"><span>Change editor font size / theme</span><kbd>Size / Theme menus</kbd></div>' +
       '<div class="help-row"><span>Broadcast code to students</span><kbd>Type in the editor</kbd></div>' +
       '<div class="help-row"><span>Copy the current code</span><kbd>Copy</kbd></div>' +
       '<div class="help-row"><span>Students</span><kbd>Read-only live view</kbd></div>' +
