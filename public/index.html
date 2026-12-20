@@ -29,6 +29,8 @@ body{
   overscroll-behavior:none;-webkit-user-select:none;user-select:none;
 }
 button,input,textarea{font:inherit;color:inherit}
+/* Keep form fields editable on iOS even though the board disables text selection. */
+input,textarea{-webkit-user-select:text;user-select:text}
 button{cursor:pointer;border:0;background:none}
 button:disabled{opacity:.35;cursor:default}
 svg{display:block}
@@ -150,10 +152,38 @@ body.dragging #ink{cursor:grabbing}
   box-shadow:0 20px 50px rgba(15,23,42,.2),0 2px 6px rgba(15,23,42,.06);
 }
 #codeBar{
-  display:flex;align-items:center;gap:6px;flex:none;min-height:46px;padding:6px 8px;
+  display:flex;flex-direction:column;gap:6px;flex:none;padding:6px 8px;
   border-bottom:1px solid var(--line);background:var(--glass);
   -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
 }
+.code-bar-row{display:flex;align-items:center;gap:6px;min-height:32px}
+.code-template-row{gap:8px}
+.code-style-row{gap:6px}
+.code-template-label,.code-style-label{font-size:11px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:#64748b;white-space:nowrap}
+.code-style-label{font-size:10.5px;letter-spacing:.04em}
+.code-template-select{
+  flex:1 1 auto;min-width:0;height:32px;padding:0 30px 0 10px;
+  border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);
+  font-size:12.5px;font-weight:650;outline:0;cursor:pointer;
+  -webkit-appearance:none;appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 8px center;background-size:14px;
+}
+.code-template-select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+.code-template-select:disabled{opacity:.55;cursor:default}
+.code-style-field{display:flex;align-items:center;gap:5px;flex:none;min-width:0}
+.code-mini-select{
+  height:30px;padding:0 24px 0 8px;
+  border:1px solid var(--line);border-radius:8px;background-color:#fff;color:var(--ink);
+  font-size:12px;font-weight:650;outline:0;cursor:pointer;
+  -webkit-appearance:none;appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 7px center;background-size:12px;
+}
+#codeFontSize{width:64px}
+#codeTheme{width:118px}
+.code-mini-select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+.code-mini-select:disabled{opacity:.55;cursor:default}
 .code-tabs{display:flex;gap:2px;flex:none;padding:3px;border-radius:9px;background:#f1f5f9}
 .code-tabs button{height:27px;padding:0 9px;border-radius:7px;font-size:12px;font-weight:700;color:#64748b;transition:background .12s,color .12s}
 .code-tabs button:hover{color:#0f172a}
@@ -171,13 +201,62 @@ body.dragging #ink{cursor:grabbing}
 .code-fallback{
   flex:1 1 auto;width:100%;min-height:0;border:0;padding:14px;outline:0;resize:none;
   background:#fff;color:#0f172a;white-space:pre;overflow:auto;
-  font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:var(--code-font-size,14px);line-height:1.55;
   -webkit-user-select:text;user-select:text;
 }
 .code-note{
   flex:none;padding:6px 10px;border-top:1px solid var(--line);
   background:#f8fafc;color:#64748b;font-size:11px;font-weight:550;
 }
+#codePanel option{background:#fff;color:#0f172a}
+/* Editor themes for the whole panel (Monaco theme is set from app.js). */
+#codePanel[data-code-theme="dark"],
+#codePanel[data-code-theme="hc"]{
+  color-scheme:dark;background:#1e1e1e;border-color:rgba(148,163,184,.28);
+  box-shadow:0 20px 50px rgba(0,0,0,.45),0 2px 6px rgba(0,0,0,.3);
+}
+#codePanel[data-code-theme="hc"]{background:#000;border-color:rgba(255,255,255,.65);box-shadow:0 20px 50px rgba(0,0,0,.65)}
+#codePanel[data-code-theme="dark"] #codeBar{background:#252526;border-bottom-color:#3c3c3c}
+#codePanel[data-code-theme="hc"] #codeBar{background:#000;border-bottom-color:#fff}
+#codePanel[data-code-theme="dark"] .code-tabs{background:#2d2d30}
+#codePanel[data-code-theme="hc"] .code-tabs{background:#111;border:1px solid #6b7280}
+#codePanel[data-code-theme="dark"] .code-tabs button{color:#a6a6a6}
+#codePanel[data-code-theme="hc"] .code-tabs button{color:#d4d4d4}
+#codePanel[data-code-theme="dark"] .code-tabs button:hover{color:#fff}
+#codePanel[data-code-theme="hc"] .code-tabs button:hover{color:#fff}
+#codePanel[data-code-theme="dark"] .code-tabs button.on{background:#3e3e42;color:#fff;box-shadow:none}
+#codePanel[data-code-theme="hc"] .code-tabs button.on{background:#fff;color:#000;box-shadow:none}
+#codePanel[data-code-theme="dark"] .code-mode{color:#cbd5e1}
+#codePanel[data-code-theme="hc"] .code-mode{color:#fff}
+#codePanel[data-code-theme="dark"] .code-mode.live{color:#f87171}
+#codePanel[data-code-theme="hc"] .code-mode.live{color:#fca5a5}
+#codePanel[data-code-theme="dark"] .code-act{background:#2d2d30;color:#e2e8f0}
+#codePanel[data-code-theme="dark"] .code-act:hover{background:#3e3e42;color:#fff}
+#codePanel[data-code-theme="hc"] .code-act{background:#000;color:#fff;border:1px solid #9ca3af}
+#codePanel[data-code-theme="hc"] .code-act:hover{background:#1f2937;border-color:#fff}
+#codePanel[data-code-theme="dark"] .code-template-label,
+#codePanel[data-code-theme="dark"] .code-style-label{color:#94a3b8}
+#codePanel[data-code-theme="hc"] .code-template-label,
+#codePanel[data-code-theme="hc"] .code-style-label{color:#fff}
+#codePanel[data-code-theme="dark"] .code-template-select,
+#codePanel[data-code-theme="dark"] .code-mini-select{
+  background-color:#2d2d30;color:#f1f5f9;border-color:#3f3f46;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e2e8f0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+#codePanel[data-code-theme="hc"] .code-template-select,
+#codePanel[data-code-theme="hc"] .code-mini-select{
+  background-color:#000;color:#fff;border-color:#9ca3af;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+#codePanel[data-code-theme="dark"] option{background:#1e1e1e;color:#f1f5f9}
+#codePanel[data-code-theme="hc"] option{background:#000;color:#fff}
+#codePanel[data-code-theme="dark"] .code-host{background:#1e1e1e}
+#codePanel[data-code-theme="hc"] .code-host{background:#000}
+#codePanel[data-code-theme="dark"] .code-fallback{background:#1e1e1e;color:#d4d4d4}
+#codePanel[data-code-theme="hc"] .code-fallback{background:#000;color:#fff}
+#codePanel[data-code-theme="dark"] .code-note{background:#252526;color:#a6a6a6;border-top-color:#3c3c3c}
+#codePanel[data-code-theme="hc"] .code-note{background:#000;color:#e5e5e5;border-top-color:#fff}
 body.code-open #codeBtn{background:#e2e8f0;color:var(--ink)}
 body.code-open #stage{right:0}
 @media(min-width:900px){
@@ -197,6 +276,7 @@ body.code-open #stage{right:0}
   .icon-btn svg{width:20px;height:20px}
   #codePanel{top:calc(58px + env(safe-area-inset-top,0px))}
   .code-mode{display:none}
+  .code-style-label{display:none}
   .code-act span{display:none}
   .code-act{width:30px;padding:0;justify-content:center}
 }
@@ -397,6 +477,7 @@ dialog input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3p
 dialog .room-input{
   width:100%;height:44px;padding:0 12px;border:1.5px solid var(--line);border-radius:11px;background:#fff;
   font-size:16px;font-weight:600;letter-spacing:.02em;outline:0;
+  -webkit-user-select:text;user-select:text;-webkit-appearance:none;appearance:none;
 }
 dialog .room-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
 .room-preview{margin-top:9px;font-size:12.5px;font-weight:600;color:var(--muted)}
@@ -487,6 +568,7 @@ dialog .share-link:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 8-4.5 4 4.5 4"/><path d="m15.5 8 4.5 4-4.5 4"/><path d="M13.2 5.5 10.8 18.5"/></symbol>
+  <symbol id="i-format" viewBox="0 0 24 24"><path d="M4 6h10M4 10.5h7M4 15h5"/><path d="m18 3.5.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z" fill="currentColor" stroke="none"/><path d="m14.5 14.5 3.5 3.5"/></symbol>
 </svg>
 
 <div id="stage" aria-label="Infinite whiteboard">
@@ -547,15 +629,48 @@ dialog .share-link:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37
 
 <section id="codePanel" aria-label="Live code editor" hidden>
   <div id="codeBar">
-    <div class="code-tabs" id="codeTabs" role="tablist" aria-label="Programming language">
-      <button type="button" role="tab" data-lang="cpp" aria-selected="true">C++</button>
-      <button type="button" role="tab" data-lang="java" aria-selected="false">Java</button>
-      <button type="button" role="tab" data-lang="python" aria-selected="false">Python</button>
+    <div class="code-bar-row">
+      <div class="code-tabs" id="codeTabs" role="tablist" aria-label="Programming language">
+        <button type="button" role="tab" data-lang="cpp" aria-selected="true">C++</button>
+        <button type="button" role="tab" data-lang="java" aria-selected="false">Java</button>
+        <button type="button" role="tab" data-lang="python" aria-selected="false">Python</button>
+      </div>
+      <span id="codeMode" class="code-mode">Following teacher</span>
+      <div class="grow"></div>
+      <button id="codeCopy" class="code-act" type="button" title="Copy current code" aria-label="Copy current code"><svg class="ic"><use href="#i-copy"/></svg><span>Copy</span></button>
+      <button id="codeClose" class="code-act icon-only" type="button" title="Close code editor" aria-label="Close code editor"><svg class="ic"><use href="#i-x"/></svg></button>
     </div>
-    <span id="codeMode" class="code-mode">Following teacher</span>
-    <div class="grow"></div>
-    <button id="codeCopy" class="code-act" type="button" title="Copy current code" aria-label="Copy current code"><svg class="ic"><use href="#i-copy"/></svg><span>Copy</span></button>
-    <button id="codeClose" class="code-act icon-only" type="button" title="Close code editor" aria-label="Close code editor"><svg class="ic"><use href="#i-x"/></svg></button>
+    <div class="code-bar-row code-template-row teacher-only">
+      <label for="codeTemplate" class="code-template-label">Boilerplate</label>
+      <select id="codeTemplate" class="code-template-select" aria-label="Load boilerplate for the selected language">
+        <option value="">Choose category…</option>
+      </select>
+    </div>
+    <div class="code-bar-row code-style-row">
+      <button id="codeFormat" class="code-act teacher-only" type="button" title="Format code (Shift+Alt+F)" aria-label="Format code"><svg class="ic"><use href="#i-format"/></svg><span>Format</span></button>
+      <div class="grow"></div>
+      <label class="code-style-field"><span class="code-style-label">Size</span>
+        <select id="codeFontSize" class="code-mini-select" aria-label="Editor font size">
+          <option value="11">11px</option>
+          <option value="12">12px</option>
+          <option value="13">13px</option>
+          <option value="14" selected>14px</option>
+          <option value="15">15px</option>
+          <option value="16">16px</option>
+          <option value="18">18px</option>
+          <option value="20">20px</option>
+          <option value="22">22px</option>
+          <option value="24">24px</option>
+        </select>
+      </label>
+      <label class="code-style-field"><span class="code-style-label">Theme</span>
+        <select id="codeTheme" class="code-mini-select" aria-label="Editor theme">
+          <option value="vs" selected>Light</option>
+          <option value="vs-dark">Dark</option>
+          <option value="hc-black">High contrast</option>
+        </select>
+      </label>
+    </div>
   </div>
   <div id="codeHost" class="code-host"></div>
   <textarea id="codeFallback" class="code-fallback" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Code editor" hidden></textarea>
@@ -640,6 +755,7 @@ dialog .share-link:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37
 <dialog id="dlg" aria-labelledby="dlgTitle"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 
+<script src="/boilerplates.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
