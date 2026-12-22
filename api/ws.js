@@ -8,6 +8,7 @@ const core = createRoomCore({
   teacherKey: process.env.TEACHER_KEY || (ON_VERCEL ? '' : 'teach123'),
   requireRedis: ON_VERCEL,
   redisUrl: process.env.REDIS_URL || process.env.KV_URL,
+  onlineCompilerKey: process.env.ONLINECOMPILER_API_KEY || '',
 });
 
 const server = http.createServer((req, res) => {

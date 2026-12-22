@@ -2,10 +2,30 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import server from './api/ws.js';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+function loadLocalEnv() {
+  const envPath = path.join(ROOT, '.env');
+  if (!fs.existsSync(envPath)) return;
+  let text = '';
+  try { text = fs.readFileSync(envPath, 'utf8'); } catch { return; }
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m || process.env[m[1]] !== undefined) continue;
+    let value = m[2];
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    process.env[m[1]] = value;
+  }
+}
+
+loadLocalEnv();
+const { default: server } = await import('./api/ws.js');
 
 const PORT = process.env.PORT || 3000;
-const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
+const DIST = path.join(ROOT, 'dist');
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',

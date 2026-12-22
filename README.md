@@ -22,6 +22,7 @@ flowchart TB
     redis[("Redis / Upstash<br/>notepad:board[:room]<br/>notepad:watchers[:room]")]
     pubsub["Redis Pub/Sub<br/>channel: notepad:events"]
     cdn["jsDelivr CDN<br/>Monaco Editor 0.52.2"]
+    compiler["OnlineCompiler.io API<br/>server-side code execution"]
   end
 
   teacher -->|"GET / or /room/N"| rewrite
@@ -36,6 +37,7 @@ flowchart TB
   wsapi -->|"init, role, count, live state"| student
   teacher -.->|"load editor and workers"| cdn
   student -.->|"load editor and workers"| cdn
+  wsapi -->|"run code with ONLINECOMPILER_API_KEY"| compiler
 ```
 
 ### Components
@@ -44,10 +46,11 @@ flowchart TB
 | --- | --- | --- |
 | Browser client | `src/` (`App.jsx`, `components/`, `board/engine.js`, `styles/app.css`) | React UI components (top bar, dock, overlays, dialogs, live code panel) backed by an imperative board engine for the dual-canvas whiteboard, tools, sheets, room menu, WebSocket sync, local backup, Monaco code editor and fallback |
 | Routing / static hosting | `vercel.json`, `index.html`, `vite.config.js`, `public/` | Builds the React app with Vite into `dist/`, serves static assets/icons, and rewrites `/room/:room` to `index.html` |
-| Realtime backend | `api/ws.js`, `server/` | `api/ws.js` is the thin Node/Vercel WebSocket adapter for `/api/ws`; `server/protocol.js` holds pure board/code rules, `server/store.js` abstracts Redis/memory persistence and pub/sub, and `server/room-core.js` handles teacher auth, message ordering, room-scoped broadcasts, and watcher counts without depending on `ws` |
+| Realtime backend | `api/ws.js`, `server/` | `api/ws.js` is the thin Node/Vercel WebSocket adapter for `/api/ws`; `server/protocol.js` holds pure board/code rules, `server/store.js` abstracts Redis/memory persistence and pub/sub, `server/room-core.js` handles teacher auth, message ordering, room-scoped broadcasts, watcher counts and async code-run orchestration, and `server/runner/onlinecompiler.js` calls the compiler provider |
 | Redis | Upstash / any Redis URL | Board snapshot per room, pub/sub between server instances, watcher-count heartbeat |
 | Monaco CDN | jsDelivr (`monaco-editor@0.52.2`) | Syntax highlighting and editor models for C++, Java, and Python |
-| Local dev server | `dev.js` | Serves the Vite build from `dist/` and mounts `api/ws.js` on `http://localhost:3000` |
+| Code runner | OnlineCompiler.io (`api.onlinecompiler.io`) | Compiles and runs C++ (`g++-15`), Java (`openjdk-25`), and Python (`python-3.14`) with the API key kept on the server |
+| Local dev server | `dev.js` | Loads an optional local `.env`, serves the Vite build from `dist/`, and mounts `api/ws.js` on `http://localhost:3000` |
 
 ### Live update flow
 
@@ -125,31 +128,42 @@ The server and client share this per-room board model:
   "code": {
     "open": false,
     "lang": "cpp",
-    "docs": { "cpp": "", "java": "", "python": "" }
+    "docs": { "cpp": "", "java": "", "python": "" },
+    "io": {
+      "cpp": { "stdin": "", "result": null },
+      "java": { "stdin": "", "result": null },
+      "python": { "stdin": "", "result": null }
+    }
   }
 }
 ```
 
 - **Client role:** the browser renders two layered `<canvas>` elements (background dot grid
   and ink/content) in world coordinates through the camera `{ x, y, s }`. One finger/mouse
-  drag draws; two fingers pan and pinch-zoom; the Move tool selects/moves/resizes images
+  drag draws; two fingers pan and pinch-zoom; the Select tool drags a marquee over any area to
+  move, resize, or delete all selected items, while the Move tool selects/moves/resizes images
   and selects/moves/edits/duplicates/deletes text. Each edit updates local state
   immediately and sends a compact JSON message over the WebSocket.
 - **Board background and ink visibility:** the board background is room-wide and synced to
-  students (`white`, light-gray `gray` default, or `black`). Stored ink colours keep their
+  students (`white`, light-gray `gray` default, dusty blue `dustyblue`, dusty green
+  `dustygreen`, or `black`). Stored ink colours keep their
   original values; rendering adapts them for contrast against the active background, so
   switching to the black board turns dark ink light and switching back restores the original
   colours. Preset swatches, the thickness preview, text caret, selection handles, and PNG
   export all use the same adaptive colours. Red laser marks stay red.
 - **Messages:** `init`, `add`, `items`, `update`, `remove`, `draft`, `pts`, `view`,
   `leave`, `laser`, `sheet-new`, `sheet-cur`, `sheet-del`, `sheet-rename`, `code-open`,
-  `code-lang`, `code`, `code-cursor`, `background`.
+  `code-lang`, `code`, `code-cursor`, `code-stdin`, `code-run`, `background`. The server
+  emits `code-run-start`, `code-run-result`, `code-run-cancel`, and `code-run-reject` for
+  execution state.
 - **Server reducer:** `api/ws.js` allows only known message types, rejects messages from
   non-teachers, sanitizes coordinates, view bounds, item fields, sheet names (60 chars), and
   code (200,000 chars per language), then updates the room board and revision.
 - **Persistence:** persistent message types (`init`, `add`, `items`, `update`, `remove`,
-  `view`, sheet operations, code open/language/content, and `background`) save the full
-  board snapshot to Redis with a 7-day TTL whenever the room changes. Ephemeral events (`draft`, `pts`,
+  `view`, sheet operations, code open/language/content/stdin, and `background`) save the
+  full board snapshot to Redis with a 7-day TTL whenever the room changes. Finished code
+  run results (verdict, stdout/stderr, exit code, time, memory, code hash) are saved with
+  the board so reloads and late joiners see the last output. Ephemeral events (`draft`, `pts`,
   `laser`, `code-cursor`, `leave`) are never saved.
 - **Broadcast:** after saving, the server publishes `{ room, msg }` on the Redis
   `notepad:events` channel. Every server instance subscribed to that channel delivers the
@@ -173,9 +187,10 @@ The server and client share this per-room board model:
 ### 4. Live code editor logic
 
 - **State:** code state lives inside the room board as
-  `{ open, lang, docs: { cpp, java, python } }`. Each language has an independent document,
-  so switching tabs preserves all three. The client and server both normalize the shape and
-  cap each document at 200,000 characters; the state is included in `init` and teacher
+  `{ open, lang, docs: { cpp, java, python }, io: { cpp, java, python } }`, where each
+  language has an independent document plus `{ stdin, result }`. Switching tabs preserves
+  all three documents, inputs, and outputs. The client and server both normalize the shape
+  and cap each document at 200,000 characters; the state is included in `init` and teacher
   `role` payloads and saved in the same Redis board object as the drawing.
 - **Teacher flow:** the top-bar **Code** button toggles the panel. Opening/closing sends
   `code-open`; language tabs send `code-lang`; Monaco edits are debounced (140 ms) and sent
@@ -187,11 +202,42 @@ The server and client share this per-room board model:
   cursor and scroll position through ephemeral `code-cursor` messages. The viewer editor is
   forced read-only on the client (Monaco options and fallback textarea `readOnly`), and the
   server ignores any code messages sent by non-teachers.
+- **Code execution:** the teacher sees a **Run** button and **Ctrl/Cmd+Enter** shortcut.
+  Running flushes the current code and stdin first, then sends `code-run`. The server
+  captures the code snapshot, rejects non-teachers, empty/oversized code (>100,000 UTF-8
+  bytes), NULs, and stdin >16 KB, enforces one active run per room and a per-room rate limit
+  (20 runs/minute), and starts the provider call without blocking the per-client message
+  queue. OnlineCompiler.io runs with a 5-second time limit (HTTP timeout 14 seconds) and
+  returns normalized verdicts: `ok`, `compile_error`, `runtime_error`, `timeout`, or
+  `error`, with stdout, stderr/compiler errors, exit code, runtime ms, memory KB, and
+  truncated flags. `code-run-start` is ephemeral (shown as Running to teacher and viewers);
+  the final result is applied through the teacher's queue only after re-checking the
+  teacher token and run id, then parked in that language's `io[lang].result` and published
+  to viewers. Output metadata shows verdict, timing, memory, and exit code; editing the code
+  after a run leaves the old output visible with a **Stale** badge until it is run again.
+  Validation failures are shown as an error result. Only the teacher can provide stdin or
+  run code; viewers get a read-only input and synchronized output. The API key
+  (`ONLINECOMPILER_API_KEY`) is read only on the server and is never bundled into the client.
 - **Editor loading and fallback:** Monaco Editor `0.52.2` is loaded from jsDelivr through
   its AMD loader with a blob worker proxy. If the CDN is blocked, times out (12 s), or fails
   to initialize, the panel automatically switches to a plain synchronized `<textarea>`
   fallback with a note; live code sync, language tabs, read-only viewing, and copy still
   work in fallback mode.
+- **Static diagram analysis:** the teacher's **Analyze** button runs a deterministic,
+  client-side analyzer (`src/board/code-diagram.js`) over the current code without executing
+  it. It detects common data structures — arrays/strings, hash maps and sets, linked lists,
+  stacks and queues, trees, graphs, tries, heaps, and DP tables — plus the literal sample
+  values in the code, then draws a polished, card-style static preview on the current sheet
+  using native whiteboard items (rounded panels, tinted nodes, soft shadows, lines/arrows,
+  badges, and typography). The diagram is inserted as
+  one undoable `items` batch, syncs to students, saves with the room, and can be moved,
+  erased, cleared, or undone like any other board content. Repeated clicks place each new
+  diagram to the right of existing content, and the camera focuses on it; on phones the code
+  panel closes after generating so the diagram is immediately visible. The analyzer is
+  best-effort: it reads literal initializers and recognizable patterns (and marks the output
+  as a static preview, not a live runtime trace), so computed or input-driven values appear
+  empty or generic. Viewers never see the Analyze button and the server only accepts board
+  changes from the room's teacher.
 - **Boilerplates, format, font size, theme:** `src/board/boilerplates.js` defines 10 DSA
   categories (Array & Strings, Linked List, Stack & Queue, Hashing, Tree, Graph, Trie, Heap,
   Dynamic Programming, Sorting & Searching) for C++, Java, and Python. The teacher's
@@ -202,15 +248,23 @@ The server and client share this per-room board model:
   triple-quoted strings), is undoable in Monaco, syncs live, and is also bound to
   `Shift+Alt+F`. **Size** and **Theme** (Light, Dark, High contrast) are local per-user
   preferences stored in `localStorage` (`livedraw:codePrefs`); they update Monaco, the
-  fallback textarea, and the panel chrome without affecting other users.
+  fallback textarea, the input/output dock, and the panel chrome without affecting other
+  users.
 - **Layout:** on desktop the code panel docks as a right-side panel (the whiteboard and dock
-  shrink to make room); on phones it becomes a full-width panel below the top bar. Closing
-  the panel never deletes code.
+  shrink to make room); on phones it becomes a full-width panel below the top bar. The
+  Input/Output dock sits below the editor and switches from two columns to stacked panes on
+  narrow screens. Closing the panel never deletes code or the last output.
 
 ### 5. Reliability and security
 
 - Only the room's authenticated teacher can mutate state or broadcast code/laser/cursor
-  messages; all other sockets remain read-only viewers.
+  messages, provide stdin, or start code runs; all other sockets remain read-only viewers.
+  Run results are checked against the teacher token and run id before being applied, saved,
+  or published, so takeover/leave cancels stale runs.
+- Code execution calls the compiler provider only from the server using
+  `ONLINECOMPILER_API_KEY`; provider errors are normalized without exposing the key. Code
+  snapshots are bounded to 100,000 UTF-8 bytes, stdin to 16 KB, output to 32 KB per stream,
+  and only one run per room is allowed at a time with a 20/minute rate limit.
 - Every incoming message is parsed defensively and normalized; unknown types are ignored,
   payloads are size-capped (`maxPayload` 8 MB, 200k characters per code doc), and board
   snapshots are migrated from older single-board/paginated formats to the current sheet
@@ -240,8 +294,16 @@ The server and client share this per-room board model:
   Heap, Dynamic Programming, Sorting & Searching) for the active language, format code, and
   adjust editor font size and theme (Light, Dark, High contrast). The editor loads from a CDN
   and automatically falls back to a simple text box if the CDN is blocked; code still syncs
-  live in fallback mode. Code, the open/closed state, and the active language are saved per
-  room with the board.
+  live in fallback mode. The teacher can also run C++, Java, and Python with optional
+  stdin and **Ctrl/Cmd+Enter**; compile/runtime output, errors, verdict, timing, and memory
+  appear in the Input & Output dock and sync live to students, with a stale indicator when
+  the code changes after a run. Tap **Analyze** to turn the current C++/Java/Python code into
+  a polished card-style data-structure diagram (arrays, hash maps/sets, linked lists,
+  stacks/queues, trees, graphs, tries, heaps, DP tables) drawn on the whiteboard with sample
+  literal values; the diagram syncs to students, is saved and undoable as one step, and can be
+  annotated, moved, or erased like normal board content. Code, stdin, last output, the
+  open/closed state, and
+  the active language are saved per room with the board.
 - **Infinite whiteboard** — pan and zoom forever; there are no edges. A subtle dot grid moves
   with the board so you always know where you are.
 - **Multiple sheets** — open the **Sheets** chip (top-left) to add, switch, clear or delete
@@ -266,9 +328,14 @@ The server and client share this per-room board model:
   moves sync live to students and support undo/redo.
 - **Redesigned icons & mobile controls** — crisp SVG icons, a thumb-friendly bottom tool dock,
   colour swatches, a thickness slider, shape picker, and an overflow menu.
-- **Eye-friendly board backgrounds** — switch between White, Light gray (default), and Black
-  in **More → Board background**. Ink, swatches, text, selection outlines, and PNG export
-  adapt automatically for contrast, and the background syncs to students with the room.
+- **Eye-friendly board backgrounds** — switch between White, Light gray (default), Dusty
+  blue, Dusty green, and Black in **More → Board background**. Ink, swatches, text, selection
+  outlines, and PNG export adapt automatically for contrast, and the background syncs to
+  students with the room.
+- **Select tool** — use **Select** (`C`) to click an item or drag a marquee around any area.
+  The selection can be moved by dragging, resized proportionally from any corner handle, or
+  deleted with `Delete` / `Backspace` or the floating bar. Shift-click or Shift-drag adds to
+  the selection; diagram panels stay grouped and keep their **+** action.
 - **Made for phone → big screen** — students automatically follow the teacher's camera and see
   in-progress strokes as they are drawn. On larger displays the board scales up while keeping
   everything the teacher can see in view. Students can still pan/zoom to look around; a
@@ -297,6 +364,9 @@ The server and client share this per-room board model:
    **Java**, or **Python** and type; students see your code appear live and follow your
    cursor and scrolling. Students cannot edit the code, so the whole class always sees the
    same document. Code stays saved with the room when you close the editor or reload.
+   Tap **Analyze** while code is open to add a static diagram of its data structures to the
+   board for dry-run discussion; on phones the panel closes automatically so you can see and
+   annotate the diagram right away.
 
 ### Gestures & shortcuts
 | Action | Touch / mouse | Key |
@@ -308,6 +378,8 @@ The server and client share this per-room board model:
 | Clear red laser only | **Clear** button in the dock, or **Clear red laser** in the More menu | — |
 | Add image | Image button in the dock or More menu | `I` |
 | Add / edit text | Text tool: tap empty space to add, tap existing text to edit | `T` (finish with `Ctrl/⌘+Enter`) |
+| Select an area | Select tool: click an item or drag a marquee over the board | `C` (Select tool) |
+| Move / resize / delete selection | Select tool: drag the selection to move, drag a corner handle to resize, press Delete | `C` (Select tool) · `Delete` / `Backspace` · `Esc` clears |
 | Move / select text | Move tool: drag text blocks | `V` (Move tool) |
 | Resize image | Move tool: drag corner handles | `V` (Move tool) |
 | Move image | Move tool: drag the image | `V` (Move tool) |
@@ -321,6 +393,8 @@ The server and client share this per-room board model:
 | Undo / redo | top-bar buttons | `Ctrl/⌘+Z` / `Ctrl/⌘+Shift+Z` or `Ctrl/⌘+Y` |
 | Finish a text note | tap outside / switch tools | `Ctrl/⌘+Enter` (Esc cancels an empty note) |
 | Live code editor | **Code** button in the top bar | — |
+| Run code | **Run** in the code panel | `Ctrl/⌘+Enter` |
+| Analyze code → board diagram | **Analyze** in the code panel | — |
 
 Text notes support multiple lines; press `Tab` for indentation and use the `Aa` button in the
 dock to switch between proportional and monospace text. The live code editor opens as a side
@@ -334,7 +408,10 @@ documents for C++, Java, and Python.
    and connect it to the project. Confirm that `REDIS_URL` or `KV_URL` appears under
    **Settings → Environment Variables** (it must start with `redis://` or `rediss://`).
 3. Add `TEACHER_KEY` with your own password.
-4. Redeploy with `bunx vercel --prod` (or **Redeploy** in the dashboard).
+4. Add `ONLINECOMPILER_API_KEY` with your OnlineCompiler.io API key (server-side only —
+   do not prefix it with `VITE_`; it is never sent to the browser). Without it, the Run
+   button shows a clear configuration error in the output dock.
+5. Redeploy with `bunx vercel --prod` (or **Redeploy** in the dashboard).
 
 Share a room's class link (More → Share class link) with its students; they only watch.
 Board content, code-editor documents, and the last camera position are stored per room in
@@ -355,15 +432,20 @@ is stored separately, so classes do not share or overwrite each other's content.
   `/room/<number>` (rewritten to `index.html` by `vercel.json`); invalid or missing room
   numbers fall back to the main room, preserving the original single-board link at `/`.
   Teachers can create or join a room from the **Create / Join room** menu in the top bar.
-- Code editor live messages (`code-open`, `code-lang`, `code`, `code-cursor`) are accepted
-  only from the room's teacher. Monaco Editor `0.52.2` is loaded from jsDelivr; if loading
-  fails or is blocked, the editor automatically uses a plain read-only/multi-line fallback
-  that keeps syncing code live.
+- Code editor live messages (`code-open`, `code-lang`, `code`, `code-cursor`, `code-stdin`,
+  `code-run`) are accepted only from the room's teacher. Monaco Editor `0.52.2` is loaded
+  from jsDelivr; if loading fails or is blocked, the editor automatically uses a plain
+  read-only/multi-line fallback that keeps syncing code live and can still run code.
+- Code execution uses OnlineCompiler.io from the server (the provider has no CORS headers,
+  so browser calls are neither possible nor allowed). Keep `ONLINECOMPILER_API_KEY` in
+  server environment variables only.
 
 ## Run locally
 ```bash
 bun install
 bun run build
+# Optional: put ONLINECOMPILER_API_KEY=... in an untracked .env file (loaded by dev.js),
+# or export it in your shell before starting the server.
 bun run local
 ```
 

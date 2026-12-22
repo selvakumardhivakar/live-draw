@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 export const STORE_VERSION = 4;
 export const DEFAULT_ROOM = 'main';
-export const BOARD_BACKGROUNDS = ['white', 'gray', 'black'];
+export const BOARD_BACKGROUNDS = ['white', 'gray', 'dustyblue', 'dustygreen', 'black'];
 export const DEFAULT_BACKGROUND = 'gray';
 export const ROOM_RE = /^\d{1,12}$/;
 export const SAVE_TYPES = new Set([
@@ -19,6 +19,7 @@ export const SAVE_TYPES = new Set([
   'code-open',
   'code-lang',
   'code',
+  'code-stdin',
   'background',
 ]);
 export const ALLOWED = new Set([
@@ -40,10 +41,27 @@ export const ALLOWED = new Set([
   'code-lang',
   'code',
   'code-cursor',
+  'code-stdin',
+  'code-run',
   'background',
 ]);
 export const CODE_LANGS = ['cpp', 'java', 'python'];
 export const CODE_MAX = 200000;
+export const CODE_RUN_MAX = 100000;
+export const CODE_STDIN_MAX = 16384;
+export const CODE_OUTPUT_MAX = 32768;
+export const CODE_RUN_TIMEOUT_SEC = 5;
+export const CODE_VERDICTS = ['ok', 'compile_error', 'runtime_error', 'timeout', 'error'];
+
+export function codeHash(text) {
+  let h = 0x811c9dc5;
+  const s = typeof text === 'string' ? text : '';
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
 
 export const cleanBackground = (raw) => (BOARD_BACKGROUNDS.includes(raw) ? raw : DEFAULT_BACKGROUND);
 export const cleanRoom = (raw) => {
@@ -75,18 +93,62 @@ export const cleanView = (v) => {
 };
 
 export const cleanItems = (list) => (Array.isArray(list) ? list.filter((it) => it && typeof it === 'object' && !Array.isArray(it)) : []);
-export const blankCode = () => ({ open: false, lang: 'cpp', docs: { cpp: '', java: '', python: '' } });
+const blankCodeIO = () => ({ stdin: '', result: null });
+export const blankCode = () => ({
+  open: false,
+  lang: 'cpp',
+  docs: { cpp: '', java: '', python: '' },
+  io: { cpp: blankCodeIO(), java: blankCodeIO(), python: blankCodeIO() },
+});
+export const cleanRunResult = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const intOrNull = (v, min = null) => {
+    const n = Number(v);
+    if (v === null || v === undefined || v === '' || !Number.isFinite(n)) return null;
+    const n2 = Math.trunc(n);
+    return min !== null && n2 < min ? min : n2;
+  };
+  const stdout = typeof raw.stdout === 'string' ? raw.stdout : '';
+  const stderr = typeof raw.stderr === 'string' ? raw.stderr : '';
+  return {
+    runId: typeof raw.runId === 'string' ? raw.runId.slice(0, 80) : '',
+    verdict: CODE_VERDICTS.includes(raw.verdict) ? raw.verdict : 'error',
+    stdout: stdout.slice(0, CODE_OUTPUT_MAX),
+    stderr: stderr.slice(0, CODE_OUTPUT_MAX),
+    exitCode: intOrNull(raw.exitCode),
+    timeMs: intOrNull(raw.timeMs, 0),
+    memoryKb: intOrNull(raw.memoryKb, 0),
+    truncated: !!raw.truncated || stdout.length > CODE_OUTPUT_MAX || stderr.length > CODE_OUTPUT_MAX,
+    message: typeof raw.message === 'string' ? raw.message.slice(0, 1000) : '',
+    codeHash: typeof raw.codeHash === 'string' ? raw.codeHash.slice(0, 16) : '',
+    ranAt: intOrNull(raw.ranAt, 0) || 0,
+  };
+};
 export const cleanCode = (raw) => {
   const out = blankCode();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   out.open = !!raw.open;
   if (CODE_LANGS.includes(raw.lang)) out.lang = raw.lang;
   const docs = raw.docs && typeof raw.docs === 'object' && !Array.isArray(raw.docs) ? raw.docs : {};
+  const io = raw.io && typeof raw.io === 'object' && !Array.isArray(raw.io) ? raw.io : {};
   for (const lang of CODE_LANGS) {
     if (typeof docs[lang] === 'string') out.docs[lang] = docs[lang].slice(0, CODE_MAX);
+    const src = io[lang] && typeof io[lang] === 'object' && !Array.isArray(io[lang]) ? io[lang] : null;
+    out.io[lang] = {
+      stdin: src && typeof src.stdin === 'string' ? src.stdin.slice(0, CODE_STDIN_MAX) : '',
+      result: src ? cleanRunResult(src.result) : null,
+    };
   }
   return out;
 };
+export function recordRunResult(board, lang, rawResult) {
+  if (!board || !CODE_LANGS.includes(lang)) return null;
+  const result = cleanRunResult(rawResult);
+  if (!result) return null;
+  board.code = cleanCode(board.code);
+  board.code.io[lang].result = result;
+  return { t: 'code-run-result', lang, result };
+}
 export const cleanItemPatch = (item, raw) => {
   if (!item || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const patch = {};
@@ -320,6 +382,11 @@ export function apply(board, m) {
       b.code.lang = m.lang;
       b.code.docs[m.lang] = m.text.slice(0, CODE_MAX);
     }
+  } else if (m.t === 'code-stdin') {
+    if (CODE_LANGS.includes(m.lang) && typeof m.text === 'string') {
+      b.code = cleanCode(b.code);
+      b.code.io[m.lang].stdin = m.text.slice(0, CODE_STDIN_MAX);
+    }
   }
   return b;
 }
@@ -367,6 +434,10 @@ export function outgoing(board, m) {
     const line = Math.max(1, Math.min(100000, Math.floor(Number(m.line)) || 1));
     const col = Math.max(1, Math.min(1000, Math.floor(Number(m.col)) || 1));
     return { t: 'code', lang, text: board.code?.docs?.[lang] ?? '', line, col };
+  }
+  if (m.t === 'code-stdin') {
+    const lang = CODE_LANGS.includes(m.lang) ? m.lang : 'cpp';
+    return { t: 'code-stdin', lang, text: board.code?.io?.[lang]?.stdin ?? '' };
   }
   return null;
 }

@@ -2,7 +2,7 @@ import { Icon } from './Icon.jsx';
 import { Dock } from './Dock.jsx';
 
 export function Overlays({ snapshot, actions }) {
-  const { sheet, showFollow, selectedImage, selectedText, fullscreen, toast } = snapshot;
+  const { sheet, showFollow, selectedImage, selectedText, selectedCount, fullscreen, toast } = snapshot;
 
   return (
     <>
@@ -67,6 +67,22 @@ export function Overlays({ snapshot, actions }) {
           <Icon name="trash" /><span>Delete</span>
         </button>
         <button type="button" id="txtDone" title="Done (Esc)" onClick={actions.clearSelection}>
+          <Icon name="x" /><span>Done</span>
+        </button>
+      </div>
+
+      <div
+        id="selBar"
+        className="img-bar teacher-only"
+        role="toolbar"
+        aria-label="Selected items options"
+        hidden={!selectedCount}
+      >
+        <span className="sel-count"><Icon name="select" /><b>{selectedCount}</b> selected</span>
+        <button type="button" id="selDelete" className="danger" title="Delete selected items (Del)" onClick={actions.deleteSelectedSelection}>
+          <Icon name="trash" /><span>Delete</span>
+        </button>
+        <button type="button" id="selDone" title="Done (Esc)" onClick={actions.clearSelection}>
           <Icon name="x" /><span>Done</span>
         </button>
       </div>

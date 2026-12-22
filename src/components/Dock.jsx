@@ -175,6 +175,7 @@ export function Dock({ snapshot, actions }) {
         <ToolButton tool="marker" active={tool === 'marker'} onSelect={actions.setTool} icon="marker" label="Marker" ariaLabel="Highlighter" title="Highlighter (H)" />
         <ToolButton tool="eraser" active={tool === 'eraser'} onSelect={actions.setTool} icon="eraser" label="Eraser" ariaLabel="Eraser" title="Eraser (E)" />
         <ToolButton tool="supereraser" active={tool === 'supereraser'} onSelect={actions.setTool} icon="supereraser" label="Super" ariaLabel="Super eraser" title="Super eraser — wipe a big area (X)" />
+        <ToolButton tool="select" active={tool === 'select'} onSelect={actions.setTool} icon="select" label="Select" ariaLabel="Select area" title="Select — drag an area to move, resize or delete (C)" />
         <ToolButton tool="text" active={tool === 'text'} onSelect={actions.setTool} icon="text" label="Text" ariaLabel="Text" title="Text — tap existing text to edit (T)" />
         <div className="pop-wrap">
           <button

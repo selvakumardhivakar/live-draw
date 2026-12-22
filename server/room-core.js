@@ -2,21 +2,33 @@ import { randomUUID } from 'node:crypto';
 import {
   ALLOWED,
   CODE_LANGS,
+  CODE_RUN_MAX,
+  CODE_RUN_TIMEOUT_SEC,
+  CODE_STDIN_MAX,
   SAVE_TYPES,
   activeSheet,
   apply,
   cleanBackground,
   cleanCode,
+  codeHash,
   outgoing,
   publicSheets,
+  recordRunResult,
 } from './protocol.js';
+import { runOnlineCompiler } from './runner/onlinecompiler.js';
 import { createStore } from './store.js';
+
+const RATE_WINDOW_MS = 60000;
 
 export function createRoomCore({
   teacherKey = '',
   requireRedis = false,
   redisUrl = '',
   logger = console,
+  onlineCompilerKey = process.env.ONLINECOMPILER_API_KEY || '',
+  runCode = runOnlineCompiler,
+  maxRunsPerMinute = 20,
+  runTimeoutSec = CODE_RUN_TIMEOUT_SEC,
 } = {}) {
   const logError = (e) => {
     if (logger && typeof logger.error === 'function') logger.error('Server error:', e?.message || e);
@@ -25,6 +37,66 @@ export function createRoomCore({
   const store = createStore({ redisUrl, logger });
   const clients = new Set();
   const queues = new WeakMap();
+  const activeRuns = new Map();
+  const rateBuckets = new Map();
+
+  function publicRun(room) {
+    const run = activeRuns.get(room);
+    return run ? { runId: run.runId, lang: run.lang, startedAt: run.startedAt } : null;
+  }
+
+  function cancelActiveRun(room, onlyTeacher) {
+    const run = activeRuns.get(room);
+    if (!run || (onlyTeacher !== undefined && run.teacher !== onlyTeacher)) return null;
+    activeRuns.delete(room);
+    return { t: 'code-run-cancel', runId: run.runId, lang: run.lang };
+  }
+
+  function allowRun(room) {
+    const now = Date.now();
+    const hits = (rateBuckets.get(room) || []).filter((t) => now - t < RATE_WINDOW_MS);
+    if (hits.length >= maxRunsPerMinute) {
+      rateBuckets.set(room, hits);
+      return false;
+    }
+    hits.push(now);
+    rateBuckets.set(room, hits);
+    return true;
+  }
+
+  function ensureBoard(client) {
+    if (!client.board) {
+      client.board = apply(null, {
+        t: 'init',
+        sheets: [],
+        cur: null,
+        view: null,
+        rev: 0,
+        code: cleanCode(null),
+        bg: null,
+      });
+    }
+    return client.board;
+  }
+
+  async function settleRunResult(client, lang, raw, expectedTeacher) {
+    if (!client.teacher || (expectedTeacher && client.teacher !== expectedTeacher)) return null;
+    const board = ensureBoard(client);
+    const out = recordRunResult(board, lang, raw);
+    if (!out) return null;
+    await store.saveBoard(client.room, board);
+    if (expectedTeacher && client.teacher !== expectedTeacher) return null;
+    client.send(out);
+    await store.publish(client.room, { msg: out });
+    return out;
+  }
+
+  function enqueue(client, task) {
+    const previous = queues.get(client) || Promise.resolve();
+    const next = previous.then(task).catch(logError);
+    queues.set(client, next);
+    return next;
+  }
 
   function deliver({ room, msg, takeover }) {
     if (!room) return;
@@ -53,6 +125,107 @@ export function createRoomCore({
     }
   }
 
+  async function startCodeRun(client, m) {
+    const lang = CODE_LANGS.includes(m.lang) ? m.lang : 'cpp';
+    const reject = (message) => client.send({ t: 'code-run-reject', lang, message });
+    const room = client.room;
+    const existing = activeRuns.get(room);
+    if (existing && existing.teacher === client.teacher) {
+      reject('A run is already in progress — wait for it to finish.');
+      return;
+    }
+    if (!allowRun(room)) {
+      reject('Too many runs — wait a minute and try again.');
+      return;
+    }
+    if (existing) {
+      const cancelled = cancelActiveRun(room);
+      if (cancelled) await store.publish(room, { msg: cancelled });
+    }
+    const board = ensureBoard(client);
+    board.code = cleanCode(board.code);
+    const code = typeof board.code.docs[lang] === 'string' ? board.code.docs[lang] : '';
+    const stdin = typeof board.code.io[lang].stdin === 'string' ? board.code.io[lang].stdin : '';
+    const hash = codeHash(code);
+    const token = client.teacher;
+    const now = Date.now();
+    const immediateError = (message) => settleRunResult(client, lang, {
+      runId: randomUUID(),
+      verdict: 'error',
+      stdout: '',
+      stderr: '',
+      exitCode: null,
+      timeMs: null,
+      memoryKb: null,
+      truncated: false,
+      message,
+      codeHash: hash,
+      ranAt: now,
+    }, token);
+    if (code.includes('\u0000') || stdin.includes('\u0000')) {
+      await immediateError('Code and input cannot contain NUL characters.');
+      return;
+    }
+    if (!code.trim()) {
+      await immediateError('Write some code before running.');
+      return;
+    }
+    if (Buffer.byteLength(code, 'utf8') > CODE_RUN_MAX) {
+      await immediateError('Code is too large to run (100,000 byte limit).');
+      return;
+    }
+    if (Buffer.byteLength(stdin, 'utf8') > CODE_STDIN_MAX) {
+      await immediateError('Input is too large to run (16,384 byte limit).');
+      return;
+    }
+
+    const runId = randomUUID();
+    const startedAt = Date.now();
+    activeRuns.set(room, { runId, teacher: token, lang, startedAt });
+    const startMsg = { t: 'code-run-start', runId, lang, startedAt };
+    client.send(startMsg);
+    await store.publish(room, { msg: startMsg });
+
+    const execute = async () => {
+      let raw;
+      try {
+        raw = await runCode({
+          apiKey: onlineCompilerKey,
+          lang,
+          code,
+          stdin,
+          timeoutSec: runTimeoutSec,
+          logger,
+        });
+      } catch (e) {
+        logError(e);
+        raw = { verdict: 'error', stdout: '', stderr: '', exitCode: null, timeMs: null, memoryKb: null, truncated: false, message: 'Could not run the code.' };
+      }
+      await enqueue(client, async () => {
+        const current = activeRuns.get(room);
+        const active = !!current && current.runId === runId;
+        const valid = active && client.teacher === token && client.isOpen() && !!client.board;
+        if (!valid) {
+          if (active) {
+            activeRuns.delete(room);
+            const cancel = { t: 'code-run-cancel', runId, lang };
+            client.send(cancel);
+            await store.publish(room, { msg: cancel });
+          }
+          return;
+        }
+        activeRuns.delete(room);
+        await settleRunResult(client, lang, {
+          ...(raw && typeof raw === 'object' ? raw : {}),
+          runId,
+          codeHash: hash,
+          ranAt: Date.now(),
+        }, token);
+      });
+    };
+    execute().catch(logError);
+  }
+
   async function handle(client, data) {
     await store.ready.catch(() => {});
     let m;
@@ -71,6 +244,8 @@ export function createRoomCore({
       }
       client.teacher = randomUUID();
       await store.publish(client.room, { takeover: client.teacher });
+      const cancelled = cancelActiveRun(client.room);
+      if (cancelled) await store.publish(client.room, { msg: cancelled });
       client.board = await store.loadBoard(client.room);
       const b = client.board;
       const active = activeSheet(b);
@@ -85,14 +260,17 @@ export function createRoomCore({
         code: cleanCode(b?.code),
         bg: cleanBackground(b?.bg),
         empty: !b || b.rev === 0,
+        running: publicRun(client.room),
       });
       return count(client.room);
     }
 
     if (!client.teacher) return; // students can only watch
     if (m.t === 'leave') {
+      const cancelled = cancelActiveRun(client.room, client.teacher);
       client.teacher = null;
       client.board = null;
+      if (cancelled) await store.publish(client.room, { msg: cancelled });
       client.send({ t: 'role', teacher: false });
       return count(client.room);
     }
@@ -102,6 +280,10 @@ export function createRoomCore({
       const line = Math.max(1, Math.min(100000, Math.floor(Number(m.line)) || 1));
       const col = Math.max(1, Math.min(1000, Math.floor(Number(m.col)) || 1));
       await store.publish(client.room, { msg: { t: 'code-cursor', lang, line, col } });
+      return;
+    }
+    if (m.t === 'code-run') {
+      await startCodeRun(client, m);
       return;
     }
 
@@ -128,6 +310,7 @@ export function createRoomCore({
         rev: board?.rev || 0,
         code: cleanCode(board?.code),
         bg: cleanBackground(board?.bg),
+        running: publicRun(client.room),
       });
       await count(client.room);
     }).catch(logError);
@@ -135,14 +318,16 @@ export function createRoomCore({
   }
 
   function receive(client, data) {
-    const previous = queues.get(client) || Promise.resolve();
-    const next = previous.then(() => handle(client, data)).catch(logError);
-    queues.set(client, next);
+    return enqueue(client, () => handle(client, data));
   }
 
   function removeClient(client) {
+    const cancelled = client.teacher ? cancelActiveRun(client.room, client.teacher) : null;
+    client.teacher = null;
+    client.board = null;
     clients.delete(client);
     queues.delete(client);
+    if (cancelled) store.publish(client.room, { msg: cancelled }).catch(logError);
     count(client.room).catch(logError);
   }
 

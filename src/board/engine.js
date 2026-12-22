@@ -4,6 +4,7 @@ import {
   CODE_LABELS,
   CODE_MONACO,
   CODE_MAX,
+  CODE_STDIN_MAX,
   CODE_FONT_SIZES,
   CODE_THEMES,
   CODE_THEME_ATTR,
@@ -17,6 +18,7 @@ import {
   SHORT_TOOL,
 } from './constants.js';
 import { formatCodeText, loadCodePrefs, saveCodePrefs } from './formatters.js';
+import { analyzeCodeDiagram, buildPanel, nextPanelSpec } from './code-diagram.js';
 import { backgroundSpec, inkColorFor, normalizeBackground } from './colors.js';
 
 if (typeof window !== 'undefined') window.CODE_BOILERPLATES = CODE_BOILERPLATES;
@@ -111,6 +113,7 @@ export function createBoardEngine() {
       redLaserCount: isViewer ? 0 : redLaserCount(),
       selectedImage: !!(selectedId && selectedItem()),
       selectedText: !!(selectedTextId && selectedText()),
+      selectedCount: selectionCount(),
       showFollow: !!(isViewer && !following && teacherCam),
       sheet: {
         name: active.name,
@@ -130,18 +133,28 @@ export function createBoardEngine() {
       dialog,
       toast: toastState,
       fullscreen: { active: fullscreenActive, focusMode },
-      code: {
-        open: !!codeState.open,
-        lang: codeState.lang,
-        live: !isViewer,
-        mode: !isViewer ? 'Editing live' : 'Following teacher',
-        prefs: { ...codePrefs },
-        fallback: codeFallbackMode,
-        hostHidden: codeFallbackMode,
-        fallbackHidden: !codeFallbackMode,
-        noteHidden: codeNoteHidden,
-        note: codeNoteText,
-      },
+      code: (() => {
+        const lang = codeState.lang;
+        const io = codeState.io?.[lang] || { stdin: '', result: null };
+        const text = codeTextFor(lang);
+        const result = io.result || null;
+        return {
+          open: !!codeState.open,
+          lang,
+          live: !isViewer,
+          mode: !isViewer ? 'Editing live' : 'Following teacher',
+          prefs: { ...codePrefs },
+          fallback: codeFallbackMode,
+          hostHidden: codeFallbackMode,
+          fallbackHidden: !codeFallbackMode,
+          noteHidden: codeNoteHidden,
+          note: codeNoteText,
+          stdin: io.stdin || '',
+          result,
+          running: codeRunning ? { ...codeRunning } : null,
+          stale: !!(result && result.codeHash && result.codeHash !== codeHash(text)),
+        };
+      })(),
     };
   }
 
@@ -210,8 +223,49 @@ export function createBoardEngine() {
 
   /* ---------- live code editor state ---------- */
   const CODE_TEMPLATES = CODE_BOILERPLATES;
+  function codeHash(text) {
+    let h = 0x811c9dc5;
+    const s = typeof text === 'string' ? text : '';
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+  function blankCodeIO() {
+    return { stdin: '', result: null };
+  }
   function blankCode() {
-    return { open: false, lang: 'cpp', docs: { cpp: '', java: '', python: '' } };
+    return {
+      open: false,
+      lang: 'cpp',
+      docs: { cpp: '', java: '', python: '' },
+      io: { cpp: blankCodeIO(), java: blankCodeIO(), python: blankCodeIO() },
+    };
+  }
+  function cleanRunResult(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const intOrNull = (v, min = null) => {
+      const n = Number(v);
+      if (v === null || v === undefined || v === '' || !Number.isFinite(n)) return null;
+      const n2 = Math.trunc(n);
+      return min !== null && n2 < min ? min : n2;
+    };
+    const stdout = typeof raw.stdout === 'string' ? raw.stdout : '';
+    const stderr = typeof raw.stderr === 'string' ? raw.stderr : '';
+    return {
+      runId: typeof raw.runId === 'string' ? raw.runId.slice(0, 80) : '',
+      verdict: ['ok', 'compile_error', 'runtime_error', 'timeout', 'error'].includes(raw.verdict) ? raw.verdict : 'error',
+      stdout: stdout.slice(0, 32768),
+      stderr: stderr.slice(0, 32768),
+      exitCode: intOrNull(raw.exitCode),
+      timeMs: intOrNull(raw.timeMs, 0),
+      memoryKb: intOrNull(raw.memoryKb, 0),
+      truncated: !!raw.truncated || stdout.length > 32768 || stderr.length > 32768,
+      message: typeof raw.message === 'string' ? raw.message.slice(0, 1000) : '',
+      codeHash: typeof raw.codeHash === 'string' ? raw.codeHash.slice(0, 16) : '',
+      ranAt: intOrNull(raw.ranAt, 0) || 0,
+    };
   }
   function cleanCode(raw) {
     const out = blankCode();
@@ -219,12 +273,20 @@ export function createBoardEngine() {
     out.open = !!raw.open;
     if (CODE_LANGS.includes(raw.lang)) out.lang = raw.lang;
     const docs = raw.docs && typeof raw.docs === 'object' && !Array.isArray(raw.docs) ? raw.docs : {};
+    const io = raw.io && typeof raw.io === 'object' && !Array.isArray(raw.io) ? raw.io : {};
     for (const lang of CODE_LANGS) {
       if (typeof docs[lang] === 'string') out.docs[lang] = docs[lang].slice(0, CODE_MAX);
+      const src = io[lang] && typeof io[lang] === 'object' && !Array.isArray(io[lang]) ? io[lang] : null;
+      out.io[lang] = {
+        stdin: src && typeof src.stdin === 'string' ? src.stdin.slice(0, CODE_STDIN_MAX) : '',
+        result: src ? cleanRunResult(src.result) : null,
+      };
     }
     return out;
   }
   let codeState = blankCode();
+  let codeRunning = null;
+  let codeStdinTimer = 0;
   let codeEditor = null;
   let codeModels = null;
   let codeMonaco = null;
@@ -422,13 +484,12 @@ export function createBoardEngine() {
   /* ---------- bounds & fit ---------- */
   const measureCtx = document.createElement('canvas').getContext('2d');
   function fontOf(i) {
-    return (
-      i.size +
-      'px ' +
-      (i.mono
-        ? 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'
-        : '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif')
-    );
+    const sans = '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",system-ui,sans-serif';
+    const display = '"Avenir Next","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif';
+    const mono = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
+    const family = i.family === 'mono' || i.mono ? mono : i.family === 'display' ? display : sans;
+    const weight = i.weight ? String(i.weight) + ' ' : '';
+    return weight + i.size + 'px ' + family;
   }
   function boundsOfItem(i) {
     if (!i || typeof i !== 'object') return null;
@@ -541,6 +602,30 @@ export function createBoardEngine() {
     render();
     if (textItem) placeEditor();
   }
+  function focusBounds(b, opts = {}) {
+    if (!b) return;
+    const W = W_();
+    const H = H_();
+    const area = visibleRect();
+    const pad = opts.pad ?? 26;
+    const maxScale = opts.maxScale ?? 1.35;
+    const bw = Math.max(b.maxX - b.minX, 40);
+    const bh = Math.max(b.maxY - b.minY, 40);
+    const s = clamp(Math.min((area.cw - pad * 2) / bw, (area.ch - pad * 2) / bh), 0.08, maxScale);
+    const cxWorld = (b.minX + b.maxX) / 2;
+    const cyWorld = (b.minY + b.maxY) / 2;
+    cam = { x: cxWorld - (area.cx - W / 2) / s, y: cyWorld - (area.cy - H / 2) / s, s };
+    if (isViewer) {
+      if (following) setFollowing(false);
+      else updateFollowUI();
+    } else {
+      syncActiveSheetView();
+      queueView(true);
+      persistLocal();
+    }
+    render();
+    if (textItem) placeEditor();
+  }
   function zoomBy(f) {
     setCamera({ x: cam.x, y: cam.y, s: cam.s * f }, { local: true });
     if (!isViewer) queueView(true);
@@ -632,12 +717,36 @@ export function createBoardEngine() {
     drawLasers(cx, performance.now());
     drawSelection(cx);
   }
+  function roundRectPath(g, x1, y1, x2, y2, radius) {
+    const x = Math.min(x1, x2);
+    const y = Math.min(y1, y2);
+    const w = Math.abs(x2 - x1);
+    const h = Math.abs(y2 - y1);
+    const r = Math.max(0, Math.min(Number(radius) || 0, w / 2, h / 2));
+    g.beginPath();
+    if (!r) {
+      g.rect(x, y, w, h);
+      return;
+    }
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
   function drawItem(g, i) {
     if (!i || typeof i !== 'object') return;
     g.save();
     g.lineCap = g.lineJoin = 'round';
-    g.strokeStyle = g.fillStyle = inkColorFor(i.color || '#111827', boardBg);
+    const fixed = i.fixed === true;
+    const paint = fixed ? i.color || '#111827' : inkColorFor(i.color || '#111827', boardBg);
+    g.strokeStyle = g.fillStyle = paint;
     g.lineWidth = Math.max(0.5, i.width || 1);
+    if (i.opacity != null) {
+      const op = Number(i.opacity);
+      if (Number.isFinite(op)) g.globalAlpha *= Math.max(0, Math.min(1, op));
+    }
     if (i.type === 'image') {
       const img = imageFor(i);
       if (img) g.drawImage(img, i.x, i.y, i.w, i.h);
@@ -719,22 +828,71 @@ export function createBoardEngine() {
       const y1 = i.y1;
       const x2 = i.x2;
       const y2 = i.y2;
-      g.beginPath();
-      if (i.type === 'rect') g.rect(x1, y1, x2 - x1, y2 - y1);
-      else if (i.type === 'ellipse') g.ellipse((x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, 0, 0, TAU);
-      else {
+      const area = i.type === 'rect' || i.type === 'ellipse';
+      const shape = () => {
+        if (i.type === 'rect') roundRectPath(g, x1, y1, x2, y2, i.radius);
+        else {
+          g.beginPath();
+          g.ellipse((x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, 0, 0, TAU);
+        }
+      };
+      if (area && i.fill) {
+        g.save();
+        if (i.shadow) {
+          g.shadowColor = i.shadowColor || 'rgba(15,23,42,.16)';
+          g.shadowBlur = Number(i.shadowBlur) || 16;
+          g.shadowOffsetX = Number(i.shadowOffsetX) || 0;
+          g.shadowOffsetY = Number(i.shadowOffsetY) || 6;
+        }
+        if (Array.isArray(i.fill) && i.fill.length >= 2) {
+          const gx1 = Math.min(x1, x2);
+          const gy1 = Math.min(y1, y2);
+          const gx2 = Math.max(x1, x2);
+          const gy2 = Math.max(y1, y2);
+          const grad = g.createLinearGradient(gx1, gy1, gx2, gy2);
+          grad.addColorStop(0, i.fill[0]);
+          grad.addColorStop(1, i.fill[1]);
+          g.fillStyle = grad;
+        } else {
+          g.fillStyle = i.fill;
+        }
+        shape();
+        g.fill();
+        g.restore();
+      }
+      g.strokeStyle = paint;
+      g.lineWidth = Math.max(0.5, i.width || 1);
+      if (Array.isArray(i.dash) && i.dash.length) g.setLineDash(i.dash);
+      if (area) {
+        shape();
+        g.stroke();
+      } else {
+        g.beginPath();
         g.moveTo(x1, y1);
         g.lineTo(x2, y2);
+        g.stroke();
         if (i.type === 'arrow') {
+          g.setLineDash([]);
           const a = Math.atan2(y2 - y1, x2 - x1);
-          const h = 12 + g.lineWidth * 2;
-          for (const d of [-0.5, 0.5]) {
+          if (i.head === 'triangle') {
+            const h = Math.max(6, Number(i.headSize) || 10 + g.lineWidth * 2);
+            g.beginPath();
             g.moveTo(x2, y2);
-            g.lineTo(x2 - h * Math.cos(a + d), y2 - h * Math.sin(a + d));
+            g.lineTo(x2 - h * Math.cos(a - 0.42), y2 - h * Math.sin(a - 0.42));
+            g.lineTo(x2 - h * Math.cos(a + 0.42), y2 - h * Math.sin(a + 0.42));
+            g.closePath();
+            g.fillStyle = paint;
+            g.fill();
+          } else {
+            const h = 12 + g.lineWidth * 2;
+            for (const d of [-0.5, 0.5]) {
+              g.moveTo(x2, y2);
+              g.lineTo(x2 - h * Math.cos(a + d), y2 - h * Math.sin(a + d));
+            }
+            g.stroke();
           }
         }
       }
-      g.stroke();
     }
     g.restore();
   }
@@ -830,7 +988,7 @@ export function createBoardEngine() {
   function showTextEditor() {
     editor.style.display = 'block';
     editor.style.color = 'transparent';
-    editor.style.caretColor = inkColorFor(textItem.color, boardBg);
+    editor.style.caretColor = textItem.fixed ? textItem.color : inkColorFor(textItem.color, boardBg);
     placeEditor();
     setTimeout(() => {
       try {
@@ -886,7 +1044,7 @@ export function createBoardEngine() {
       top: sp.y + 'px',
       font: fontOf(i),
       lineHeight: '1.3',
-      caretColor: inkColorFor(i.color, boardBg),
+      caretColor: i.fixed ? i.color : inkColorFor(i.color, boardBg),
       width: w + 'px',
       height: lines.length * i.size * 1.3 + 4 + 'px',
       transform: 'scale(' + cam.s + ')',
@@ -1037,6 +1195,9 @@ export function createBoardEngine() {
   /* ---------- selection: move/resize images, move/edit/duplicate/delete text ---------- */
   let selectedId = null;
   let selectedTextId = null;
+  let selectedGroupId = null;
+  let selectedIds = new Set();
+  let marquee = null;
   let transform = null;
   let imagePickerMode = null;
 
@@ -1050,21 +1211,258 @@ export function createBoardEngine() {
     const it = items.find((x) => x && x.id === selectedTextId);
     return it && it.type === 'text' ? it : null;
   }
+  function groupItems(gid) {
+    if (!gid) return [];
+    return items.filter((it) => it && it.gid === gid);
+  }
+  function groupBounds(gid) {
+    const list = groupItems(gid);
+    if (!list.length) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let any = false;
+    for (const it of list) {
+      let b = null;
+      if (typeof it.x1 === 'number' && typeof it.x2 === 'number' && typeof it.y1 === 'number' && typeof it.y2 === 'number') {
+        b = {
+          minX: Math.min(it.x1, it.x2),
+          minY: Math.min(it.y1, it.y2),
+          maxX: Math.max(it.x1, it.x2),
+          maxY: Math.max(it.y1, it.y2),
+        };
+      } else if (it.type === 'text') {
+        b = textBox(it);
+      }
+      if (!b) continue;
+      any = true;
+      if (b.minX < minX) minX = b.minX;
+      if (b.minY < minY) minY = b.minY;
+      if (b.maxX > maxX) maxX = b.maxX;
+      if (b.maxY > maxY) maxY = b.maxY;
+    }
+    return any ? { minX, minY, maxX, maxY } : null;
+  }
+  function groupSpec(gid) {
+    const list = groupItems(gid);
+    for (const it of list) {
+      if (it && it.panelSpec && typeof it.panelSpec === 'object') return it.panelSpec;
+    }
+    return null;
+  }
+  function hitInItem(w, it) {
+    if (!it) return false;
+    if (typeof it.x1 === 'number' && typeof it.x2 === 'number' && typeof it.y1 === 'number' && typeof it.y2 === 'number') {
+      const pad = 6 / cam.s;
+      if (it.type === 'line' || it.type === 'arrow') {
+        const dx = it.x2 - it.x1;
+        const dy = it.y2 - it.y1;
+        const len2 = dx * dx + dy * dy || 1;
+        let t = ((w.x - it.x1) * dx + (w.y - it.y1) * dy) / len2;
+        t = Math.max(0, Math.min(1, t));
+        return Math.hypot(w.x - (it.x1 + t * dx), w.y - (it.y1 + t * dy)) <= 9 / cam.s;
+      }
+      return (
+        w.x >= Math.min(it.x1, it.x2) - pad &&
+        w.x <= Math.max(it.x1, it.x2) + pad &&
+        w.y >= Math.min(it.y1, it.y2) - pad &&
+        w.y <= Math.max(it.y1, it.y2) + pad
+      );
+    }
+    if (it.type === 'text') {
+      const b = textBox(it);
+      const pad = 6 / cam.s;
+      return w.x >= b.x - pad && w.x <= b.x + b.w + pad && w.y >= b.y - pad && w.y <= b.y + b.h + pad;
+    }
+    return false;
+  }
+  function groupAt(w) {
+    for (let k = items.length - 1; k >= 0; k--) {
+      const it = items[k];
+      if (!it || !it.gid) continue;
+      if (hitInItem(w, it)) return it.gid;
+    }
+    return null;
+  }
+  function selectableItem(it) {
+    return !!(it && typeof it === 'object' && it.id && it.type !== 'eraser' && it.type !== 'supereraser');
+  }
+  function selectionRawBounds(it) {
+    if (!it || typeof it !== 'object') return null;
+    if (Array.isArray(it.pts) && it.pts.length >= 2) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (let k = 0; k < it.pts.length; k += 2) {
+        const x = it.pts[k];
+        const y = it.pts[k + 1];
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+      const pad = Math.max(1, (it.width || 1) / 2);
+      return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+    }
+    if (it.type === 'image' && [it.x, it.y, it.w, it.h].every(Number.isFinite) && it.w > 0 && it.h > 0) {
+      return { minX: it.x, minY: it.y, maxX: it.x + it.w, maxY: it.y + it.h };
+    }
+    if (it.type === 'text') {
+      const b = textBox(it);
+      return { minX: b.x, minY: b.y, maxX: b.x + b.w, maxY: b.y + b.h };
+    }
+    if (typeof it.x1 === 'number' && typeof it.x2 === 'number' && typeof it.y1 === 'number' && typeof it.y2 === 'number') {
+      const pad = Math.max(1, (it.width || 1) / 2);
+      return {
+        minX: Math.min(it.x1, it.x2) - pad,
+        minY: Math.min(it.y1, it.y2) - pad,
+        maxX: Math.max(it.x1, it.x2) + pad,
+        maxY: Math.max(it.y1, it.y2) + pad,
+      };
+    }
+    return null;
+  }
+  function selectionBounds() {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let any = false;
+    if (!selectedIds.size) return null;
+    for (const it of items) {
+      if (!it || !selectedIds.has(it.id)) continue;
+      const b = selectionRawBounds(it);
+      if (!b) continue;
+      any = true;
+      if (b.minX < minX) minX = b.minX;
+      if (b.minY < minY) minY = b.minY;
+      if (b.maxX > maxX) maxX = b.maxX;
+      if (b.maxY > maxY) maxY = b.maxY;
+    }
+    return any ? { minX, minY, maxX, maxY } : null;
+  }
+  function selectionCount() {
+    const groups = new Set();
+    let n = 0;
+    for (const it of items) {
+      if (!it || !selectedIds.has(it.id)) continue;
+      if (it.gid) {
+        if (!groups.has(it.gid)) {
+          groups.add(it.gid);
+          n++;
+        }
+      } else {
+        n++;
+      }
+    }
+    return n;
+  }
+  function selectedSingleGroupId() {
+    if (!selectedIds.size) return null;
+    const groups = new Set();
+    for (const it of items) {
+      if (!it || !selectedIds.has(it.id)) continue;
+      if (!it.gid) return null;
+      groups.add(it.gid);
+    }
+    if (groups.size !== 1) return null;
+    const gid = [...groups][0];
+    const all = groupItems(gid);
+    if (!all.length) return null;
+    for (const it of all) if (!selectedIds.has(it.id)) return null;
+    return gid;
+  }
+  function addSelectableGroup(out, it) {
+    if (!it) return;
+    if (it.gid) {
+      for (const x of items) if (x && x.gid === it.gid && x.id) out.add(x.id);
+    } else if (it.id) {
+      out.add(it.id);
+    }
+  }
+  function pointSegmentDist(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len2 = dx * dx + dy * dy || 1;
+    let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+  function selectableHit(w, it) {
+    const pad = 8 / cam.s;
+    if (Array.isArray(it.pts) && it.pts.length >= 2) {
+      const p = it.pts;
+      const r = Math.max(pad, (it.width || 1) / 2 + 6 / cam.s);
+      if (p.length === 2) return Math.hypot(w.x - p[0], w.y - p[1]) <= r;
+      for (let k = 0; k < p.length - 2; k += 2) {
+        if (pointSegmentDist(w.x, w.y, p[k], p[k + 1], p[k + 2], p[k + 3]) <= r) return true;
+      }
+      return false;
+    }
+    if (
+      (it.type === 'line' || it.type === 'arrow') &&
+      typeof it.x1 === 'number' &&
+      typeof it.x2 === 'number' &&
+      typeof it.y1 === 'number' &&
+      typeof it.y2 === 'number'
+    ) {
+      return pointSegmentDist(w.x, w.y, it.x1, it.y1, it.x2, it.y2) <= Math.max(10 / cam.s, (it.width || 1) / 2 + 6 / cam.s);
+    }
+    const b = selectionRawBounds(it);
+    if (!b) return false;
+    return w.x >= b.minX - pad && w.x <= b.maxX + pad && w.y >= b.minY - pad && w.y <= b.maxY + pad;
+  }
+  function selectHitAt(w) {
+    for (let k = items.length - 1; k >= 0; k--) {
+      const it = items[k];
+      if (!selectableItem(it)) continue;
+      if (selectableHit(w, it)) return it;
+    }
+    return null;
+  }
+  function screenPointInBounds(p, gb, pad) {
+    const a = toScreen(gb.minX, gb.minY);
+    const b = toScreen(gb.maxX, gb.maxY);
+    const m = pad || 0;
+    const l = Math.min(a.x, b.x) - m;
+    const r = Math.max(a.x, b.x) + m;
+    const t = Math.min(a.y, b.y) - m;
+    const bt = Math.max(a.y, b.y) + m;
+    return p.x >= l && p.x <= r && p.y >= t && p.y <= bt;
+  }
   function updateSelectionBars() {
     const img = selectedItem();
     const txt = selectedText();
     if (!img && !transform) selectedId = null;
     if (!txt) selectedTextId = null;
+    if (selectedGroupId && !groupBounds(selectedGroupId)) selectedGroupId = null;
+    if (selectedIds.size) {
+      const live = new Set();
+      for (const it of items) if (it && it.id) live.add(it.id);
+      for (const id of [...selectedIds]) if (!live.has(id)) selectedIds.delete(id);
+    }
     publish();
   }
   function clearSelection() {
-    if (!selectedId && !selectedTextId && !transform) {
+    const hadMarquee = !!marquee;
+    if (marquee) {
+      marquee = null;
+      document.body.classList.remove('selecting');
+    }
+    if (!selectedId && !selectedTextId && !selectedGroupId && !selectedIds.size && !transform) {
+      if (hadMarquee) render();
       updateSelectionBars();
       return;
     }
     if (transform) finishImageTransform();
     selectedId = null;
     selectedTextId = null;
+    selectedGroupId = null;
+    selectedIds.clear();
     updateSelectionBars();
     render();
   }
@@ -1116,9 +1514,87 @@ export function createBoardEngine() {
     }
     return null;
   }
+  function groupHandles(gb) {
+    const a = toScreen(gb.minX, gb.minY);
+    const b = toScreen(gb.maxX, gb.maxY);
+    const l = Math.min(a.x, b.x);
+    const r = Math.max(a.x, b.x);
+    const t = Math.min(a.y, b.y);
+    const bt = Math.max(a.y, b.y);
+    return [
+      { key: 'nw', x: l - 4, y: t - 4, anchor: { x: gb.maxX, y: gb.maxY } },
+      { key: 'ne', x: r + 4, y: t - 4, anchor: { x: gb.minX, y: gb.maxY } },
+      { key: 'sw', x: l - 4, y: bt + 4, anchor: { x: gb.maxX, y: gb.minY } },
+      { key: 'se', x: r + 4, y: bt + 4, anchor: { x: gb.minX, y: gb.minY } },
+    ];
+  }
+  function groupPlusPoint(gb) {
+    const b = toScreen(gb.maxX, gb.minY);
+    return { x: b.x + 20, y: b.y - 20 };
+  }
+  function hitGroupHandle(p, gb) {
+    let best = null;
+    let bestD = 22;
+    for (const h of groupHandles(gb)) {
+      const d = Math.hypot(p.x - h.x, p.y - h.y);
+      if (d <= bestD) {
+        bestD = d;
+        best = h;
+      }
+    }
+    return best;
+  }
   function drawSelection(g) {
     if (isViewer) return;
     const selColor = inkColorFor('#2563eb', boardBg);
+    if (selectedGroupId) {
+      const gb = groupBounds(selectedGroupId);
+      if (gb) {
+        const a = toScreen(gb.minX, gb.minY);
+        const b = toScreen(gb.maxX, gb.maxY);
+        const x = Math.min(a.x, b.x);
+        const y = Math.min(a.y, b.y);
+        const w = Math.abs(b.x - a.x);
+        const h = Math.abs(b.y - a.y);
+        g.save();
+        g.strokeStyle = selColor;
+        g.lineWidth = 1.5;
+        g.setLineDash([6, 4]);
+        g.strokeRect(x - 5, y - 5, w + 10, h + 10);
+        g.setLineDash([]);
+        for (const hd of groupHandles(gb)) {
+          g.beginPath();
+          g.arc(hd.x, hd.y, 7.5, 0, TAU);
+          g.fillStyle = '#ffffff';
+          g.fill();
+          g.strokeStyle = selColor;
+          g.lineWidth = 2;
+          g.stroke();
+          g.beginPath();
+          g.arc(hd.x, hd.y, 2.2, 0, TAU);
+          g.fillStyle = selColor;
+          g.fill();
+        }
+        const pp = groupPlusPoint(gb);
+        g.beginPath();
+        g.arc(pp.x, pp.y, 13, 0, TAU);
+        g.fillStyle = selColor;
+        g.fill();
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 2;
+        g.stroke();
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 2.4;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(pp.x - 5.5, pp.y);
+        g.lineTo(pp.x + 5.5, pp.y);
+        g.moveTo(pp.x, pp.y - 5.5);
+        g.lineTo(pp.x, pp.y + 5.5);
+        g.stroke();
+        g.restore();
+      }
+    }
     const it = selectedItem();
     if (it) {
       const a = toScreen(it.x, it.y);
@@ -1164,10 +1640,513 @@ export function createBoardEngine() {
       g.strokeRect(x - 6, y - 6, w + 12, h + 12);
       g.restore();
     }
+    if (selectedIds.size) {
+      const gb = selectionBounds();
+      if (gb) {
+        const a = toScreen(gb.minX, gb.minY);
+        const b = toScreen(gb.maxX, gb.maxY);
+        const x = Math.min(a.x, b.x);
+        const y = Math.min(a.y, b.y);
+        const w = Math.abs(b.x - a.x);
+        const h = Math.abs(b.y - a.y);
+        g.save();
+        g.strokeStyle = selColor;
+        g.lineWidth = 1.5;
+        g.setLineDash([6, 4]);
+        g.strokeRect(x - 5, y - 5, w + 10, h + 10);
+        g.setLineDash([]);
+        for (const hd of groupHandles(gb)) {
+          g.beginPath();
+          g.arc(hd.x, hd.y, 7.5, 0, TAU);
+          g.fillStyle = '#ffffff';
+          g.fill();
+          g.strokeStyle = selColor;
+          g.lineWidth = 2;
+          g.stroke();
+          g.beginPath();
+          g.arc(hd.x, hd.y, 2.2, 0, TAU);
+          g.fillStyle = selColor;
+          g.fill();
+        }
+        if (selectedSingleGroupId()) {
+          const pp = groupPlusPoint(gb);
+          g.beginPath();
+          g.arc(pp.x, pp.y, 13, 0, TAU);
+          g.fillStyle = selColor;
+          g.fill();
+          g.strokeStyle = '#ffffff';
+          g.lineWidth = 2;
+          g.stroke();
+          g.lineWidth = 2.4;
+          g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(pp.x - 5.5, pp.y);
+          g.lineTo(pp.x + 5.5, pp.y);
+          g.moveTo(pp.x, pp.y - 5.5);
+          g.lineTo(pp.x, pp.y + 5.5);
+          g.stroke();
+        }
+        g.restore();
+      }
+    }
+    if (marquee) {
+      const minX = Math.min(marquee.x0, marquee.x1);
+      const maxX = Math.max(marquee.x0, marquee.x1);
+      const minY = Math.min(marquee.y0, marquee.y1);
+      const maxY = Math.max(marquee.y0, marquee.y1);
+      const a = toScreen(minX, minY);
+      const b = toScreen(maxX, maxY);
+      const x = Math.min(a.x, b.x);
+      const y = Math.min(a.y, b.y);
+      const w = Math.abs(b.x - a.x);
+      const h = Math.abs(b.y - a.y);
+      g.save();
+      g.fillStyle = selColor;
+      g.globalAlpha = 0.12;
+      g.fillRect(x, y, w, h);
+      g.globalAlpha = 1;
+      g.strokeStyle = selColor;
+      g.lineWidth = 1.4;
+      g.setLineDash([5, 4]);
+      g.strokeRect(x, y, w, h);
+      g.restore();
+    }
+  }
+  function startGroupTransform(mode, gid, hd, w, pointerId) {
+    const gb = groupBounds(gid);
+    if (!gb) return;
+    const snap = [];
+    for (const it of items) {
+      if (it && it.gid === gid && it.id) snap.push({ id: it.id, raw: { ...it } });
+    }
+    transform = {
+      mode: mode === 'resize' ? 'group-resize' : 'group-move',
+      gid,
+      pointerId,
+      start: { ...gb },
+      snap,
+      handle: hd ? hd.key : '',
+      anchor: hd ? { ...hd.anchor } : null,
+      p0: { x: w.x, y: w.y },
+      lastKey: '',
+      lastSend: 0,
+      changed: false,
+    };
+    document.body.classList.add('dragging');
+  }
+  function updateGroupTransform(w) {
+    if (!transform) return;
+    const t = transform;
+    const gb = t.start;
+    let scale = 1;
+    let dx = 0;
+    let dy = 0;
+    if (t.mode === 'group-move') {
+      dx = w.x - t.p0.x;
+      dy = w.y - t.p0.y;
+    } else {
+      const anchor = t.anchor;
+      const cx = t.handle.includes('e') ? gb.maxX : gb.minX;
+      const cy = t.handle.includes('s') ? gb.maxY : gb.minY;
+      const vx = cx - anchor.x;
+      const vy = cy - anchor.y;
+      const len2 = vx * vx + vy * vy || 1;
+      const delta = (w.x - t.p0.x) * vx + (w.y - t.p0.y) * vy;
+      const minScale = Math.min(1, Math.max(24 / Math.max(gb.maxX - gb.minX, 1), 24 / Math.max(gb.maxY - gb.minY, 1)));
+      scale = clamp(1 + delta / len2, minScale, 30);
+    }
+    const key = scale.toFixed(4) + ':' + dx.toFixed(1) + ':' + dy.toFixed(1);
+    if (key === t.lastKey) return;
+    t.lastKey = key;
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const mapX = (x) => (t.mode === 'group-move' ? x + dx : t.anchor.x + (x - t.anchor.x) * scale);
+    const mapY = (y) => (t.mode === 'group-move' ? y + dy : t.anchor.y + (y - t.anchor.y) * scale);
+    const nextById = new Map();
+    for (const s of t.snap) {
+      const raw = s.raw;
+      const copy = { ...raw };
+      if (typeof raw.x1 === 'number') {
+        copy.x1 = r1(mapX(raw.x1));
+        copy.y1 = r1(mapY(raw.y1));
+        copy.x2 = r1(mapX(raw.x2));
+        copy.y2 = r1(mapY(raw.y2));
+        if (raw.radius) copy.radius = r1(Math.max(0, raw.radius * scale));
+        if (raw.headSize) copy.headSize = r1(Math.max(2, raw.headSize * scale));
+        if (raw.shadowBlur) copy.shadowBlur = r1(Math.max(0, raw.shadowBlur * scale));
+        if (raw.shadowOffsetY) copy.shadowOffsetY = r1(raw.shadowOffsetY * scale);
+      } else if (raw.type === 'text') {
+        copy.x = r1(mapX(raw.x));
+        copy.y = r1(mapY(raw.y));
+        if (t.mode === 'group-resize' && raw.size) copy.size = r1(Math.max(6, raw.size * scale));
+      }
+      nextById.set(s.id, copy);
+    }
+    ensureTransformHistory();
+    let any = false;
+    for (let k = 0; k < items.length; k++) {
+      const it = items[k];
+      if (!it || !it.gid || it.gid !== t.gid) continue;
+      const next = nextById.get(it.id);
+      if (next) {
+        items[k] = next;
+        any = true;
+      }
+    }
+    if (!any) return;
+    const now = performance.now();
+    if (now - t.lastSend > 35) {
+      t.lastSend = now;
+      bumpRev();
+      send({ t: 'items', items, rev });
+    }
+    render();
+  }
+  function cloneTransformItem(it) {
+    const copy = { ...it };
+    if (Array.isArray(it.pts)) copy.pts = it.pts.slice();
+    return copy;
+  }
+  function startSelectTransform(mode, hd, w, pointerId) {
+    const gb = selectionBounds();
+    if (!gb) return;
+    const snap = [];
+    for (const it of items) {
+      if (it && selectedIds.has(it.id)) snap.push({ id: it.id, raw: cloneTransformItem(it) });
+    }
+    if (!snap.length) return;
+    transform = {
+      mode: mode === 'resize' ? 'select-resize' : 'select-move',
+      pointerId,
+      start: { ...gb },
+      snap,
+      handle: hd ? hd.key : '',
+      anchor: hd ? { ...hd.anchor } : null,
+      p0: { x: w.x, y: w.y },
+      lastKey: '',
+      lastSend: 0,
+      changed: false,
+    };
+    document.body.classList.add('dragging');
+  }
+  function updateSelectTransform(w) {
+    if (!transform) return;
+    const t = transform;
+    const gb = t.start;
+    let scale = 1;
+    let dx = 0;
+    let dy = 0;
+    if (t.mode === 'select-move') {
+      dx = w.x - t.p0.x;
+      dy = w.y - t.p0.y;
+    } else {
+      const anchor = t.anchor;
+      const cx = t.handle.includes('e') ? gb.maxX : gb.minX;
+      const cy = t.handle.includes('s') ? gb.maxY : gb.minY;
+      const vx = cx - anchor.x;
+      const vy = cy - anchor.y;
+      const len2 = vx * vx + vy * vy || 1;
+      const delta = (w.x - t.p0.x) * vx + (w.y - t.p0.y) * vy;
+      const minScale = Math.min(1, Math.max(24 / Math.max(gb.maxX - gb.minX, 1), 24 / Math.max(gb.maxY - gb.minY, 1)));
+      scale = clamp(1 + delta / len2, minScale, 30);
+    }
+    const key = scale.toFixed(4) + ':' + dx.toFixed(1) + ':' + dy.toFixed(1);
+    if (key === t.lastKey) return;
+    t.lastKey = key;
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const mapX = (x) => (t.mode === 'select-move' ? x + dx : t.anchor.x + (x - t.anchor.x) * scale);
+    const mapY = (y) => (t.mode === 'select-move' ? y + dy : t.anchor.y + (y - t.anchor.y) * scale);
+    const nextById = new Map();
+    for (const s of t.snap) {
+      const raw = s.raw;
+      const copy = { ...raw };
+      if (Array.isArray(raw.pts) && raw.pts.length >= 2) {
+        const pts = new Array(raw.pts.length);
+        for (let k = 0; k < raw.pts.length; k += 2) {
+          pts[k] = r1(mapX(raw.pts[k]));
+          pts[k + 1] = r1(mapY(raw.pts[k + 1]));
+        }
+        copy.pts = pts;
+      } else if (raw.type === 'image') {
+        if (t.mode === 'select-move') {
+          copy.x = r1(raw.x + dx);
+          copy.y = r1(raw.y + dy);
+        } else {
+          const xa = mapX(raw.x);
+          const ya = mapY(raw.y);
+          const xb = mapX(raw.x + raw.w);
+          const yb = mapY(raw.y + raw.h);
+          copy.x = r1(Math.min(xa, xb));
+          copy.y = r1(Math.min(ya, yb));
+          copy.w = r1(Math.max(1, Math.abs(xb - xa)));
+          copy.h = r1(Math.max(1, Math.abs(yb - ya)));
+        }
+      } else if (raw.type === 'text') {
+        copy.x = r1(mapX(raw.x));
+        copy.y = r1(mapY(raw.y));
+        if (t.mode === 'select-resize' && raw.size) copy.size = r1(Math.max(6, raw.size * scale));
+      } else if (
+        typeof raw.x1 === 'number' &&
+        typeof raw.x2 === 'number' &&
+        typeof raw.y1 === 'number' &&
+        typeof raw.y2 === 'number'
+      ) {
+        copy.x1 = r1(mapX(raw.x1));
+        copy.y1 = r1(mapY(raw.y1));
+        copy.x2 = r1(mapX(raw.x2));
+        copy.y2 = r1(mapY(raw.y2));
+        if (raw.radius) copy.radius = r1(Math.max(0, raw.radius * scale));
+        if (raw.headSize) copy.headSize = r1(Math.max(2, raw.headSize * scale));
+        if (raw.shadowBlur) copy.shadowBlur = r1(Math.max(0, raw.shadowBlur * scale));
+        if (raw.shadowOffsetY) copy.shadowOffsetY = r1(raw.shadowOffsetY * scale);
+      } else if (typeof raw.x === 'number' && typeof raw.y === 'number') {
+        copy.x = r1(mapX(raw.x));
+        copy.y = r1(mapY(raw.y));
+      }
+      nextById.set(s.id, copy);
+    }
+    ensureTransformHistory();
+    let any = false;
+    for (let k = 0; k < items.length; k++) {
+      const it = items[k];
+      if (!it || !selectedIds.has(it.id)) continue;
+      const next = nextById.get(it.id);
+      if (next) {
+        items[k] = next;
+        any = true;
+      }
+    }
+    if (!any) return;
+    const now = performance.now();
+    if (now - t.lastSend > 35) {
+      t.lastSend = now;
+      bumpRev();
+      send({ t: 'items', items, rev });
+    }
+    render();
+  }
+  function startSelectInteraction(p, pointerId, additive) {
+    if (isViewer) return false;
+    const w = toWorld(p.x, p.y);
+    const gb = selectionBounds();
+    if (gb && selectedIds.size) {
+      const onlyGid = selectedSingleGroupId();
+      if (onlyGid) {
+        const pp = groupPlusPoint(gb);
+        if (Math.hypot(p.x - pp.x, p.y - pp.y) <= 17) {
+          addGroupRow(onlyGid);
+          return true;
+        }
+      }
+      const hd = hitGroupHandle(p, gb);
+      if (hd) {
+        startSelectTransform('resize', hd, w, pointerId);
+        return true;
+      }
+      if (screenPointInBounds(p, gb, 8)) {
+        startSelectTransform('move', null, w, pointerId);
+        return true;
+      }
+    }
+    const hit = selectHitAt(w);
+    if (hit) {
+      if (additive) {
+        const ids = new Set();
+        addSelectableGroup(ids, hit);
+        let allOn = true;
+        for (const id of ids) {
+          if (!selectedIds.has(id)) {
+            allOn = false;
+            break;
+          }
+        }
+        if (allOn) for (const id of ids) selectedIds.delete(id);
+        else for (const id of ids) selectedIds.add(id);
+        selectedId = null;
+        selectedTextId = null;
+        selectedGroupId = null;
+        updateSelectionBars();
+        render();
+        return true;
+      }
+      if (!selectedIds.has(hit.id)) {
+        const ids = new Set();
+        addSelectableGroup(ids, hit);
+        selectedIds = ids;
+      }
+      selectedId = null;
+      selectedTextId = null;
+      selectedGroupId = null;
+      updateSelectionBars();
+      startSelectTransform('move', null, w, pointerId);
+      render();
+      return true;
+    }
+    if (!additive) {
+      selectedIds = new Set();
+      selectedId = null;
+      selectedTextId = null;
+      selectedGroupId = null;
+      updateSelectionBars();
+    }
+    marquee = {
+      pointerId,
+      x0: w.x,
+      y0: w.y,
+      x1: w.x,
+      y1: w.y,
+      additive: !!additive,
+      startIds: additive ? [...selectedIds] : [],
+      moved: false,
+    };
+    document.body.classList.add('selecting');
+    render();
+    return true;
+  }
+  function finishMarquee() {
+    if (!marquee) return;
+    const m = marquee;
+    marquee = null;
+    document.body.classList.remove('selecting');
+    if (!m.moved) {
+      render();
+      return;
+    }
+    const minX = Math.min(m.x0, m.x1);
+    const maxX = Math.max(m.x0, m.x1);
+    const minY = Math.min(m.y0, m.y1);
+    const maxY = Math.max(m.y0, m.y1);
+    const out = new Set(m.additive ? m.startIds : []);
+    for (const it of items) {
+      if (!selectableItem(it)) continue;
+      const b = selectionRawBounds(it);
+      if (!b) continue;
+      if (b.maxX < minX || b.minX > maxX || b.maxY < minY || b.minY > maxY) continue;
+      addSelectableGroup(out, it);
+    }
+    selectedIds = out;
+    selectedId = null;
+    selectedTextId = null;
+    selectedGroupId = null;
+    updateSelectionBars();
+    render();
+  }
+  function addGroupRow(gid) {
+    if (isViewer || !gid) return;
+    const gb = groupBounds(gid);
+    if (!gb) return;
+    const spec = groupSpec(gid);
+    let next = nextPanelSpec(spec);
+    let built = next ? buildPanel(next) : null;
+    let stampGid = gid;
+    let ox = gb.minX;
+    let oy = gb.minY;
+    let message = 'Row added';
+    if (!built) {
+      const arraySpec = {
+        kind: 'array',
+        title: 'Array · new',
+        values: ['?', '?', '?'],
+        subtitle: '3 elements · added to the board',
+        stringMode: false,
+      };
+      built = buildPanel(arraySpec);
+      if (!built) return;
+      next = arraySpec;
+      stampGid = 'dg-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e8).toString(36);
+      ox = Math.round(gb.maxX + 48);
+      oy = gb.minY;
+      message = 'New array added';
+    }
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const builtItems = built.items.map((it) => {
+      const copy = { ...it, id: uid(), gid: stampGid };
+      if (it.card) copy.panelSpec = next;
+      if (typeof copy.x1 === 'number') {
+        copy.x1 = r1(copy.x1 + ox);
+        copy.y1 = r1(copy.y1 + oy);
+        copy.x2 = r1(copy.x2 + ox);
+        copy.y2 = r1(copy.y2 + oy);
+      } else {
+        copy.x = r1(copy.x + ox);
+        copy.y = r1(copy.y + oy);
+      }
+      return copy;
+    });
+    const grow = stampGid === gid ? Math.max(0, Math.round((built.height - (gb.maxY - gb.minY)) * 10) / 10) : 0;
+    changeItems((a) => {
+      if (stampGid === gid) {
+        const kept = [];
+        for (const it of a) {
+          if (!it || it.gid === gid) continue;
+          if (grow > 0) {
+            const box =
+              typeof it.x1 === 'number' && typeof it.x2 === 'number'
+                ? {
+                    minX: Math.min(it.x1, it.x2),
+                    maxX: Math.max(it.x1, it.x2),
+                    minY: Math.min(it.y1, it.y2),
+                  }
+                : it.type === 'text'
+                  ? {
+                      minX: it.x,
+                      maxX: it.x + Math.max(20, String(it.text || '').length * (it.size || 14) * 0.55),
+                      minY: it.y,
+                    }
+                  : null;
+            if (
+              box &&
+              box.minY >= gb.maxY - 2 &&
+              box.maxX >= gb.minX - 40 &&
+              box.minX <= gb.maxX + 40
+            ) {
+              if (typeof it.x1 === 'number') {
+                kept.push({ ...it, y1: Math.round((it.y1 + grow) * 10) / 10, y2: Math.round((it.y2 + grow) * 10) / 10 });
+              } else {
+                kept.push({ ...it, y: Math.round((it.y + grow) * 10) / 10 });
+              }
+              continue;
+            }
+          }
+          kept.push(it);
+        }
+        a.length = 0;
+        a.push(...kept);
+      }
+      a.push(...builtItems);
+    });
+    selectedId = null;
+    selectedTextId = null;
+    if (tool === 'select') {
+      selectedGroupId = null;
+      selectedIds = new Set();
+      for (const it of items) if (it && it.gid === stampGid && it.id) selectedIds.add(it.id);
+    } else {
+      selectedGroupId = stampGid;
+      selectedIds = new Set();
+    }
+    updateSelectionBars();
+    updateSheetUI();
+    render();
+    toast(message);
   }
   function startImageInteraction(p, pointerId) {
     if (isViewer) return false;
     const w = toWorld(p.x, p.y);
+    if (selectedGroupId) {
+      const gb = groupBounds(selectedGroupId);
+      if (gb) {
+        const pp = groupPlusPoint(gb);
+        if (Math.hypot(p.x - pp.x, p.y - pp.y) <= 17) {
+          addGroupRow(selectedGroupId);
+          return true;
+        }
+        const ghd = hitGroupHandle(p, gb);
+        if (ghd) {
+          startGroupTransform('resize', selectedGroupId, ghd, w, pointerId);
+          return true;
+        }
+      }
+    }
     const sel = selectedItem();
     if (sel) {
       const hd = hitImageHandle(p, sel);
@@ -1191,8 +2170,19 @@ export function createBoardEngine() {
         return true;
       }
     }
+    const gid = groupAt(w);
+    if (gid) {
+      selectedGroupId = gid;
+      selectedId = null;
+      selectedTextId = null;
+      updateSelectionBars();
+      startGroupTransform('move', gid, null, w, pointerId);
+      render();
+      return true;
+    }
     const hit = itemAt(w);
     if (hit && (hit.type === 'image' || hit.type === 'text')) {
+      selectedGroupId = null;
       if (hit.type === 'image') {
         selectedId = hit.id;
         selectedTextId = null;
@@ -1236,6 +2226,14 @@ export function createBoardEngine() {
   }
   function updateImageTransform(w) {
     if (!transform) return;
+    if (transform.mode === 'group-move' || transform.mode === 'group-resize') {
+      updateGroupTransform(w);
+      return;
+    }
+    if (transform.mode === 'select-move' || transform.mode === 'select-resize') {
+      updateSelectTransform(w);
+      return;
+    }
     const idx = items.findIndex((it) => it && it.id === transform.id);
     if (idx < 0) return;
     let patch;
@@ -1275,6 +2273,20 @@ export function createBoardEngine() {
     if (!transform) return;
     const t = transform;
     transform = null;
+    if (
+      t.mode === 'group-move' ||
+      t.mode === 'group-resize' ||
+      t.mode === 'select-move' ||
+      t.mode === 'select-resize'
+    ) {
+      if (t.changed) {
+        bumpRev();
+        send({ t: 'items', items, rev });
+        persistLocal();
+      }
+      render();
+      return;
+    }
     if (t.lastPatch && t.changed) {
       const old = t.sentKey;
       const k = JSON.stringify(t.lastPatch);
@@ -1321,6 +2333,42 @@ export function createBoardEngine() {
     updateSheetUI();
     render();
     toast('Text deleted');
+  }
+  function deleteSelectedGroup() {
+    if (isViewer || !selectedGroupId) return;
+    if (transform) finishImageTransform();
+    const gid = selectedGroupId;
+    pushHistory();
+    for (let k = items.length - 1; k >= 0; k--) {
+      if (items[k] && items[k].gid === gid) items.splice(k, 1);
+    }
+    selectedGroupId = null;
+    draft = null;
+    bumpRev();
+    send({ t: 'items', items, rev });
+    persistLocal();
+    updateSelectionBars();
+    updateSheetUI();
+    render();
+    toast('Diagram removed');
+  }
+  function deleteSelectedSelection() {
+    if (isViewer || !selectedIds.size) return;
+    if (transform) finishImageTransform();
+    const n = selectionCount();
+    pushHistory();
+    for (let k = items.length - 1; k >= 0; k--) {
+      if (items[k] && selectedIds.has(items[k].id)) items.splice(k, 1);
+    }
+    selectedIds = new Set();
+    draft = null;
+    bumpRev();
+    send({ t: 'items', items, rev });
+    persistLocal();
+    updateSelectionBars();
+    updateSheetUI();
+    render();
+    toast(n <= 1 ? 'Selection deleted' : n + ' items deleted');
   }
   function duplicateSelectedText() {
     if (isViewer) return;
@@ -1379,6 +2427,10 @@ export function createBoardEngine() {
 
     if (pointers.size === 2) {
       endLaser();
+      if (marquee) {
+        marquee = null;
+        document.body.classList.remove('selecting');
+      }
       if (transform) finishImageTransform();
       if (drawing) {
         drawing = null;
@@ -1403,6 +2455,12 @@ export function createBoardEngine() {
       if (e.button === 0 && startImageInteraction(p, e.pointerId)) return;
       pan = { x: p.x, y: p.y };
       document.body.classList.add('dragging');
+      return;
+    }
+    if (tool === 'select') {
+      finishText();
+      if (e.button !== 0) return;
+      startSelectInteraction(p, e.pointerId, e.shiftKey);
       return;
     }
     if (e.button !== 0) return;
@@ -1457,6 +2515,19 @@ export function createBoardEngine() {
       setCamera({ x: pinch.w.x - (mid.x - W_() / 2) / s, y: pinch.w.y - (mid.y - H_() / 2) / s, s }, { local: true });
       return;
     }
+    if (marquee && marquee.pointerId === e.pointerId) {
+      const w = toWorld(p.x, p.y);
+      marquee.x1 = w.x;
+      marquee.y1 = w.y;
+      if (
+        Math.abs(marquee.x1 - marquee.x0) * cam.s > 3 ||
+        Math.abs(marquee.y1 - marquee.y0) * cam.s > 3
+      ) {
+        marquee.moved = true;
+      }
+      render();
+      return;
+    }
     if (transform && transform.pointerId === e.pointerId) {
       updateImageTransform(toWorld(p.x, p.y));
       return;
@@ -1504,6 +2575,7 @@ export function createBoardEngine() {
   function pointerUp(e) {
     if (!pointers.delete(e.pointerId)) return;
     if (laserStroke && laserStroke.pointerId === e.pointerId) endLaser();
+    if (marquee && marquee.pointerId === e.pointerId) finishMarquee();
     if (transform && transform.pointerId === e.pointerId) finishImageTransform();
     if (pointers.size < 2) pinch = null;
     if (pointers.size === 0) {
@@ -1540,11 +2612,16 @@ export function createBoardEngine() {
   }
   function setTool(t) {
     finishText();
-    if (t !== 'hand') clearSelection();
+    if (marquee) {
+      marquee = null;
+      document.body.classList.remove('selecting');
+    }
+    if (t !== 'hand' || tool === 'select' || t === 'select') clearSelection();
     if (t !== 'laser') endLaser();
     if (SHAPES.includes(t)) lastShape = t;
     tool = t;
     document.body.classList.toggle('tool-hand', t === 'hand');
+    document.body.classList.toggle('tool-select', t === 'select');
     document.body.classList.toggle('tool-text', t === 'text');
     document.body.classList.toggle('tool-laser', t === 'laser');
     document.body.classList.toggle('tool-redlaser', t === 'redlaser');
@@ -1915,7 +2992,10 @@ export function createBoardEngine() {
       renderCodePanel();
       return;
     }
-    if (!open) sendCodeNow();
+    if (!open) {
+      sendCodeNow();
+      sendStdinNow();
+    }
     codeState.open = open;
     if (broadcast && !isViewer) send({ t: 'code-open', open });
     renderCodePanel();
@@ -1926,6 +3006,7 @@ export function createBoardEngine() {
       return;
     }
     sendCodeNow();
+    sendStdinNow();
     codeState.lang = lang;
     if (broadcast && !isViewer) send({ t: 'code-lang', lang });
     renderCodeLang();
@@ -1940,6 +3021,72 @@ export function createBoardEngine() {
     const pos = codeCursorNow();
     if (pos) codeCursor = { lang, line: pos.line, col: pos.col };
     send({ t: 'code', lang, text, line: codeCursor.line, col: codeCursor.col });
+  }
+  function sendStdinNow() {
+    clearTimeout(codeStdinTimer);
+    codeStdinTimer = 0;
+    if (isViewer) return;
+    const lang = codeState.lang;
+    const text = codeState.io?.[lang]?.stdin || '';
+    send({ t: 'code-stdin', lang, text });
+  }
+  function setCodeStdin(value) {
+    if (isViewer) return;
+    const lang = codeState.lang;
+    const text = String(value ?? '').slice(0, CODE_STDIN_MAX);
+    if (!codeState.io) codeState.io = blankCode().io;
+    if (!codeState.io[lang]) codeState.io[lang] = blankCodeIO();
+    if (codeState.io[lang].stdin === text) return;
+    codeState.io[lang].stdin = text;
+    clearTimeout(codeStdinTimer);
+    codeStdinTimer = setTimeout(() => {
+      codeStdinTimer = 0;
+      sendStdinNow();
+    }, 140);
+    publish();
+  }
+  function runCurrentCode() {
+    if (isViewer) return;
+    if (!connected || !ws || ws.readyState !== 1) {
+      toast('Still connecting — try again in a moment', true);
+      return;
+    }
+    if (codeRunning) {
+      toast('A run is already in progress');
+      return;
+    }
+    const lang = codeState.lang;
+    const text = codeEditorText();
+    codeState.docs[lang] = text;
+    sendCodeNow();
+    sendStdinNow();
+    codeRunning = { runId: '', lang, startedAt: Date.now(), pending: true };
+    send({ t: 'code-run', lang });
+    publish();
+  }
+  function setCodeRunning(raw) {
+    if (!raw || typeof raw !== 'object' || !CODE_LANGS.includes(raw.lang)) {
+      codeRunning = null;
+      return;
+    }
+    codeRunning = {
+      runId: typeof raw.runId === 'string' ? raw.runId.slice(0, 80) : '',
+      lang: raw.lang,
+      startedAt: Number.isFinite(Number(raw.startedAt)) ? Number(raw.startedAt) : Date.now(),
+      pending: false,
+    };
+  }
+  function applyRunResult(lang, raw) {
+    if (!CODE_LANGS.includes(lang) || !raw || typeof raw !== 'object') return;
+    if (!codeState.io) codeState.io = blankCode().io;
+    if (!codeState.io[lang]) codeState.io[lang] = blankCodeIO();
+    const result = cleanRunResult(raw);
+    if (!result) return;
+    codeState.io[lang].result = result;
+    if (codeRunning && codeRunning.lang === lang && (codeRunning.pending || !codeRunning.runId || codeRunning.runId === result.runId)) {
+      codeRunning = null;
+    }
+    publish();
   }
   function scheduleCodeSend() {
     if (isViewer) return;
@@ -2042,7 +3189,12 @@ export function createBoardEngine() {
             const lang = codeState.lang;
             codeState.docs[lang] = codeEditor.getValue();
             scheduleCodeSend();
+            publish();
           });
+          codeEditor.addCommand(
+            codeMonaco.KeyMod.CtrlCmd | codeMonaco.KeyCode.Enter,
+            () => { runCurrentCode(); },
+          );
           codeEditor.onDidChangeCursorPosition((e) => {
             if (isViewer || codeApplying) return;
             codeCursor = { lang: codeState.lang, line: e.position.lineNumber, col: e.position.column };
@@ -2151,6 +3303,39 @@ export function createBoardEngine() {
           if (fb && fb.value !== codeState.docs[m.lang]) fb.value = codeState.docs[m.lang];
         }
       }
+      publish();
+      return;
+    }
+    if (m.t === 'code-stdin') {
+      if (!CODE_LANGS.includes(m.lang) || typeof m.text !== 'string') return;
+      if (!codeState.io) codeState.io = blankCode().io;
+      if (!codeState.io[m.lang]) codeState.io[m.lang] = blankCodeIO();
+      codeState.io[m.lang].stdin = m.text.slice(0, CODE_STDIN_MAX);
+      publish();
+      return;
+    }
+    if (m.t === 'code-run-start') {
+      setCodeRunning(m);
+      publish();
+      return;
+    }
+    if (m.t === 'code-run-result') {
+      applyRunResult(m.lang, m.result);
+      return;
+    }
+    if (m.t === 'code-run-cancel') {
+      if (codeRunning && (!m.runId || codeRunning.pending || codeRunning.runId === m.runId)) {
+        codeRunning = null;
+        publish();
+      }
+      return;
+    }
+    if (m.t === 'code-run-reject') {
+      if (codeRunning && codeRunning.pending) {
+        codeRunning = null;
+        publish();
+      }
+      if (m.message) toast(String(m.message).slice(0, 200), true, 3600);
     }
   }
   function toggleCodeOpen() {
@@ -2167,6 +3352,69 @@ export function createBoardEngine() {
     }
     if (await copyText(text)) toast('Code copied');
     else toast('Could not copy code', true);
+  }
+  function analyzeCurrentCode() {
+    if (isViewer) return;
+    const lang = codeState.lang;
+    const text = codeEditorText();
+    if (!text.trim()) {
+      toast('Write some code first — analysis needs code to inspect', true, 3200);
+      return;
+    }
+    let result = null;
+    try {
+      result = analyzeCodeDiagram({ code: text, lang });
+    } catch (e) {
+      result = null;
+    }
+    if (!result || !result.items || !result.items.length) {
+      toast(
+        'No data structures found — try arrays, strings, hashes, trees, graphs, stacks, queues, heaps or tries',
+        true,
+        4200,
+      );
+      return;
+    }
+    finishText();
+    const existing = bounds();
+    let ox;
+    let oy;
+    if (existing) {
+      ox = Math.round(existing.maxX + 160);
+      oy = Math.round(existing.minY);
+    } else {
+      const area = visibleRect();
+      const center = toWorld(area.cx, area.cy);
+      ox = Math.round(center.x - result.width / 2);
+      oy = Math.round(center.y - result.height / 2);
+    }
+    const added = result.items.map((it) => {
+      const base = { ...it, id: uid() };
+      if (typeof it.x1 === 'number') {
+        return {
+          ...base,
+          x1: Math.round((it.x1 + ox) * 10) / 10,
+          y1: Math.round((it.y1 + oy) * 10) / 10,
+          x2: Math.round((it.x2 + ox) * 10) / 10,
+          y2: Math.round((it.y2 + oy) * 10) / 10,
+        };
+      }
+      return {
+        ...base,
+        x: Math.round((it.x + ox) * 10) / 10,
+        y: Math.round((it.y + oy) * 10) / 10,
+      };
+    });
+    clearSelection();
+    changeItems((a) => {
+      a.push(...added);
+    });
+    updateSheetUI();
+    focusBounds({ minX: ox, minY: oy, maxX: ox + result.width, maxY: oy + result.height });
+    // On phones the code panel covers the board, so reveal the new diagram immediately.
+    if (window.matchMedia('(max-width: 760px)').matches) setCodeOpen(false, true);
+    const label = String(result.summary || 'Diagram').replace(/\s+/g, ' ').trim();
+    toast('Diagram added — ' + (label.length > 110 ? label.slice(0, 107) + '…' : label), false, 3400);
   }
 
   let autoTeachTried = false;
@@ -2656,7 +3904,7 @@ export function createBoardEngine() {
     if (dlg && dlg.open) return;
     if (e.key === 'Escape') {
       closePopovers();
-      if (selectedId || selectedTextId) {
+      if (selectedId || selectedTextId || selectedGroupId || selectedIds.size || marquee) {
         e.preventDefault();
         clearSelection();
       }
@@ -2669,6 +3917,23 @@ export function createBoardEngine() {
     const mod = e.ctrlKey || e.metaKey;
     if (mod) {
       if (isViewer) return;
+      if (k === 'enter' && codeState.open) {
+        e.preventDefault();
+        runCurrentCode();
+        return;
+      }
+      if (k === 'a' && tool === 'select') {
+        e.preventDefault();
+        const ids = new Set();
+        for (const it of items) if (selectableItem(it)) addSelectableGroup(ids, it);
+        selectedIds = ids;
+        selectedId = null;
+        selectedTextId = null;
+        selectedGroupId = null;
+        updateSelectionBars();
+        render();
+        return;
+      }
       if (k === 'z') {
         e.preventDefault();
         e.shiftKey ? stepHistory('redo', 'undo') : stepHistory('undo', 'redo');
@@ -2701,6 +3966,11 @@ export function createBoardEngine() {
     }
     if (isViewer) return;
     if (k === 'delete' || k === 'backspace') {
+      if (selectedIds.size) {
+        e.preventDefault();
+        deleteSelectedSelection();
+        return;
+      }
       if (selectedId) {
         e.preventDefault();
         deleteSelectedImage();
@@ -2709,6 +3979,11 @@ export function createBoardEngine() {
       if (selectedTextId) {
         e.preventDefault();
         deleteSelectedText();
+        return;
+      }
+      if (selectedGroupId) {
+        e.preventDefault();
+        deleteSelectedGroup();
         return;
       }
     }
@@ -2801,6 +4076,10 @@ export function createBoardEngine() {
     draft = null;
     selectedId = null;
     selectedTextId = null;
+    selectedGroupId = null;
+    selectedIds = new Set();
+    marquee = null;
+    document.body.classList.remove('selecting');
     transform = null;
     updateSelectionBars();
     history = { undo: [], redo: [] };
@@ -2825,6 +4104,7 @@ export function createBoardEngine() {
     if (wasTeacher && !isViewer) return;
     adoptBoard(m);
     applyCodeState(m.code);
+    setCodeRunning(m.running);
     const v = validCam(m.view);
     if (v) {
       teacherCam = { ...v };
@@ -2874,6 +4154,11 @@ export function createBoardEngine() {
       case 'code-lang':
       case 'code':
       case 'code-cursor':
+      case 'code-stdin':
+      case 'code-run-start':
+      case 'code-run-result':
+      case 'code-run-cancel':
+      case 'code-run-reject':
         receiveCode(m);
         break;
       case 'count':
@@ -2893,6 +4178,7 @@ export function createBoardEngine() {
             // Ignore storage failures.
           }
           gotInit = true;
+          setCodeRunning(m.running);
           if (!resume) {
             const useSaved = !!(
               m.empty &&
@@ -2950,6 +4236,7 @@ export function createBoardEngine() {
           render();
           if (textItem) placeEditor();
         } else {
+          codeRunning = null;
           setRole(false);
           wasTeacher = false;
           key = '';
@@ -3171,6 +4458,7 @@ export function createBoardEngine() {
     };
     ws.onclose = () => {
       connected = false;
+      codeRunning = null;
       updateStatus();
       if (!destroyed) reconnectTimer = setTimeout(connect, 1000);
     };
@@ -3350,6 +4638,17 @@ export function createBoardEngine() {
           const lang = codeState.lang;
           codeState.docs[lang] = codeFallback.value.slice(0, CODE_MAX);
           scheduleCodeSend();
+          publish();
+        },
+        { signal },
+      );
+      codeFallback.addEventListener(
+        'keydown',
+        (e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            runCurrentCode();
+          }
         },
         { signal },
       );
@@ -3393,6 +4692,7 @@ export function createBoardEngine() {
     clearTimeout(saveTimer);
     clearTimeout(viewTimer);
     clearTimeout(codeSendTimer);
+    clearTimeout(codeStdinTimer);
     clearTimeout(codeCursorTimer);
     clearTimeout(reconnectTimer);
     if (ws) {
@@ -3465,6 +4765,7 @@ export function createBoardEngine() {
       sheetDialogDelete,
       openImagePicker,
       deleteSelectedImage,
+      deleteSelectedSelection,
       clearSelection,
       editSelectedText,
       duplicateSelectedText,
@@ -3482,9 +4783,12 @@ export function createBoardEngine() {
       closeCodePanel,
       setCodeLang: (lang) => setCodeLang(lang, true),
       copyCode,
+      analyzeCode: analyzeCurrentCode,
       formatCurrentCode,
       loadCodeTemplate,
       setCodePref,
+      setCodeStdin,
+      runCode: runCurrentCode,
     },
   };
 }
