@@ -11,6 +11,8 @@ read-only verifier agent in [.kilo/agent/verify-app.md](.kilo/agent/verify-app.m
 - [docs/PROJECT.md](docs/PROJECT.md): the idea, what is done, what is not.
 - [docs/BUGS.md](docs/BUGS.md): known defects. Check it before building on a feature.
 - [docs/IDEAS.md](docs/IDEAS.md): proposed features.
+- [docs/architecture/](docs/architecture/README.md): architecture options (branch `feat/diff-arc`). `main` keeps the
+  existing Vercel + Upstash design; the chosen portable Docker design is not built yet.
 
 The idea in one line: a live scratchpad for drawing, notes and code, with a connected
 compiler. Live coding plus running it is the headline feature. Teaching is the first use case.
