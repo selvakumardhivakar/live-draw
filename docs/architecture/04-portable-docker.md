@@ -46,18 +46,10 @@ Supabase.
 Moving the database later still means copying data with planned downtime (dump and restore, or
 replication). Changing `DATABASE_URL` alone leaves the data behind.
 
-## Data model (first draft)
+## Data model
 
-| Table | Main columns |
-| --- | --- |
-| `rooms` | id, rev, current_sheet, background, updated_at |
-| `sheets` | id, room_id, name, position, view |
-| `items` | id, sheet_id, position, type, data (jsonb), updated_at |
-| `code_docs` | room_id, language, text, stdin, last_result |
-| `images` | id, room_id, storage_key, bytes |
-
-One row per item means a change writes one item, not the whole board. The camera view is saved
-at most every few seconds.
+See [6. Database design](06-database.md). One row per item means a change writes one item, not the
+whole board.
 
 ## Proposed layout
 

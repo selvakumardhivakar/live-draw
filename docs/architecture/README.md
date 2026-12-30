@@ -13,6 +13,7 @@ This folder lives on the branch `feat/diff-arc`.
 | [3. One Node or Go server](03-single-server.md) | stepping stone |
 | [4. Portable Docker stack](04-portable-docker.md) | **chosen**, stage 0 built |
 | [5. Other options](05-other-options.md) | not chosen |
+| [6. Database design](06-database.md) | draft for review |
 
 Decisions: [own and portable](decisions/001-own-portable-stack.md) ·
 [one app](decisions/002-one-app-not-microservices.md) ·
