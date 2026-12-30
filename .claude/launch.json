@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "live-board-local",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["ONLINECOMPILER_API_KEY=", "REDIS_URL=", "KV_URL=", "TEACHER_KEY=", "PORT=3217", "node", "dev.js"],
+      "port": 3217
+    }
+  ]
+}

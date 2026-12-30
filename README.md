@@ -1,7 +1,13 @@
-# Live Draw Board — infinite whiteboard for teaching
+# Live Board — infinite whiteboard for teaching
 
 A real-time, endless whiteboard. Open the link on your phone, enter teacher mode, and every
 student who opens the same link sees your writing and follows your view live.
+
+> **For maintainers and AI agents:** [AGENTS.md](AGENTS.md) is the authoritative technical
+> contract (architecture, invariants, commands, production gaps, and the required verification
+> gate). `.kilo/agent/verify-app.md` is a read-only verifier agent, `.kilo/command/verify.md`
+> is the `/verify` command, and `.kilo/skills/verify-app/SKILL.md` is the verification runbook.
+> Keep README user-facing; put engineering and harness details in AGENTS.md.
 
 ## Architecture
 
@@ -86,8 +92,8 @@ sequenceDiagram
 - Room isolation happens on the server: each socket only receives broadcasts for its own
   room, and each room has its own board snapshot, watcher count, teacher lock, sheets,
   code documents, and revision counter. Local browser backups are also stored per room
-  (`livenote` or `livenote:<room>` in `localStorage`), and teacher undo history is kept in
-  memory per room and per sheet.
+  (`livenote` or `livenote:<room>` in `localStorage`). Undo/redo is client-side per
+  sheet and is not shared with the server.
 - The **Create / Join room** menu creates or opens a numbered room, joins one as a student,
   or starts/stops teaching in the current room. **Share class link** copies the room URL.
 
@@ -156,9 +162,12 @@ The server and client share this per-room board model:
   `code-lang`, `code`, `code-cursor`, `code-stdin`, `code-run`, `background`. The server
   emits `code-run-start`, `code-run-result`, `code-run-cancel`, and `code-run-reject` for
   execution state.
-- **Server reducer:** `api/ws.js` allows only known message types, rejects messages from
-  non-teachers, sanitizes coordinates, view bounds, item fields, sheet names (60 chars), and
-  code (200,000 chars per language), then updates the room board and revision.
+- **Server reducer:** `server/protocol.js` (invoked by `server/room-core.js` through
+  `api/ws.js`) allows only known message types, rejects messages from non-teachers,
+  sanitizes coordinates, view bounds, item fields, sheet names (60 chars), and code
+  (200,000 chars per language), then updates the room board and revision. The
+  `add`/`items` paths have weaker item-field validation than `update`; treat changes
+  there as security-sensitive and add adversarial tests.
 - **Persistence:** persistent message types (`init`, `add`, `items`, `update`, `remove`,
   `view`, sheet operations, code open/language/content/stdin, and `background`) save the
   full board snapshot to Redis with a 7-day TTL whenever the room changes. Finished code
@@ -170,8 +179,13 @@ The server and client share this per-room board model:
   message only to sockets in the matching room. Normally only viewers receive state
   messages; the teacher already applied the edit locally (the sender is not echoed state
   updates). Takeover notices and watcher counts are delivered to everyone in the room. If
-  Redis is not available locally, an in-memory `Map` and direct delivery are used instead;
-  if Redis fails mid-session, the server falls back to memory and the page reconnects.
+  Redis is not available locally, an in-memory `Map` and direct delivery are used instead.
+  On Vercel, Redis is required, but the current store falls back to per-process memory and
+  local delivery when Redis errors. That fallback is dev-only and is not safe for
+  multi-instance production: it can split a room across instances and lose writes when
+  Redis returns. Production must fail closed for teacher auth/mutations when Redis is not
+  ready and must never treat memory as a second source of truth. See [AGENTS.md](AGENTS.md)
+  §10 P0.
 - **Watcher counts:** each server instance writes its per-room viewer count to a Redis hash
   with a heartbeat; counts from instances seen within the last 30 seconds are summed and
   broadcast as `count` messages. Watcher keys expire after 60 seconds.
@@ -205,9 +219,12 @@ The server and client share this per-room board model:
 - **Code execution:** the teacher sees a **Run** button and **Ctrl/Cmd+Enter** shortcut.
   Running flushes the current code and stdin first, then sends `code-run`. The server
   captures the code snapshot, rejects non-teachers, empty/oversized code (>100,000 UTF-8
-  bytes), NULs, and stdin >16 KB, enforces one active run per room and a per-room rate limit
-  (20 runs/minute), and starts the provider call without blocking the per-client message
-  queue. OnlineCompiler.io runs with a 5-second time limit (HTTP timeout 14 seconds) and
+  bytes), NULs, and stdin >16 KB, enforces one active run and a 20-runs/minute limit per
+  server process and room (these counters are per instance, not global across multiple
+  instances), and starts the provider call without blocking the per-client message queue.
+  Production must move run locking and rate limits into shared Redis (or a single
+  authoritative writer) so they hold across instances. See [AGENTS.md](AGENTS.md) §10 P0.
+  OnlineCompiler.io runs with a 5-second time limit (HTTP timeout 14 seconds) and
   returns normalized verdicts: `ok`, `compile_error`, `runtime_error`, `timeout`, or
   `error`, with stdout, stderr/compiler errors, exit code, runtime ms, memory KB, and
   truncated flags. `code-run-start` is ephemeral (shown as Running to teacher and viewers);
@@ -279,13 +296,58 @@ The server and client share this per-room board model:
   protocol, so students still receive code live. For production source of truth, add a
   local mirror of the Monaco build if offline use is required.
 
+## Production scale and hardening
+
+The app works for classrooms today, but the current single-origin deployment is not
+ready for millions of concurrent users. Treat these as release blockers for public
+multi-tenant scale; [AGENTS.md](AGENTS.md) §10 has the full list and evidence.
+
+- **Redis is the shared source of truth.** On Vercel, auth and mutations must fail closed
+  when Redis is not ready/connected. The current store falls back to per-process memory and
+  local pub/sub delivery, which can split a room across instances and lose writes when Redis
+  recovers. Never mix memory and Redis for the same room.
+- **WebSocket deployment.** Verify that the target host accepts `api/ws.js` (an `http.Server`
+  with `WebSocketServer`) as a function/WS entry point and supports long-lived connections.
+  If it does not, move `/api/ws` to a long-running Node/Deno host or a managed WebSocket
+  service, keeping `server/*` protocol/store logic.
+- **Shared limits and run locks.** Rate limits and active-run state are per process. Move
+  them to Redis (or a single authoritative writer) so a room cannot have concurrent runs
+  and the 20-runs/minute limit cannot be multiplied by instances.
+- **Write/bandwidth envelope.** Every throttled camera move persists a full board snapshot
+  and broadcasts it; undo/redo/clear/analysis send full `items` arrays; history keeps 100
+  full snapshots per sheet in memory. Add server-side view debounce/persistence, delta/ops
+  updates with periodic snapshots, bounded/compacted history, and load tests with large
+  boards and many viewers. Do not advertise unlimited board size yet.
+- **Bounded input.** Enforce strict item schemas, per-room board/item count and total size
+  quotas, and image budgets. Images are currently data URLs (the client resizes to ~1600px
+  and caps each data URL around 1.6M chars; server patches allow up to 3M chars). Object
+  storage with URLs is the production path.
+- **Abuse and identity.** Rooms are 1-12 digit numbers and viewers need no token; anyone
+  who knows/guesses a room can watch. The teacher password is one shared key per deployment,
+  with no per-teacher identity, auth rate limiting, audit log, or revocation. Add
+  unguessable room tokens/links, optional viewer access control, per-teacher accounts or
+  tokens, rate-limited auth, and audit/revocation if content can be sensitive. Document the
+  current trust model and do not present rooms as private.
+- **Observability and edge controls.** Add structured logs/metrics/alerts for connections,
+  messages, run latency/failures, Redis errors, watcher counts, and cost; add per-connection
+  and per-IP rate limits and edge/WAF abuse controls. Add a load/DoS test plan.
+- **Headers/CSP.** Add HSTS, CSP, X-Content-Type-Options, Referrer-Policy, and
+  frame-ancestors after reviewing inline/styles and the Monaco CDN/fallback; test that the
+  canvas and editor still work.
+- **Testing/CI.** Commit unit tests for protocol normalization/migrations, formatters, the
+  analyzer, and runner normalization; commit isolated-room E2E tests and CI; add build/
+  typecheck/lint scripts and load/soak tests. The current external Playwright suite is not
+  part of the repo; restart the server between suites that share fixed rooms or the main
+  room (`test-code` uses room 707, `test-background`/`test-redlaser` use `/`), or use
+  unique rooms.
+
 ## What's new
 - **Separate class rooms** — every teacher can teach in their own room at the same time
-  without conflicts. Each room has its own board, sheets, students, and undo history. Use the
-  **Create / Join room** button in the top bar to create a room with a number you choose
-  (numbers only) or join an existing room. Students open `/room/<number>` to join that room.
-  Use **More → Share class link** to copy the exact link for students. Previous rooms stay
-  saved at their own paths. The plain site link (`/`) stays the main room.
+  without conflicts. Each room has its own board and sheets; undo/redo is local per client
+  and sheet. Use the **Create / Join room** button in the top bar to create a room with a
+  number you choose (numbers only) or join an existing room. Students open `/room/<number>`
+  to join that room. Use **More → Share class link** to copy the exact link for students.
+  Previous rooms stay saved at their own paths. The plain site link (`/`) stays the main room.
 - **Live code editor** — open the **Code** button in the top bar to share syntax-highlighted
   C++, Java, and Python alongside the drawing board. Each language keeps its own document, so
   switching tabs never loses code. The teacher types in a Monaco editor and students see the
@@ -309,6 +371,8 @@ The server and client share this per-room board model:
 - **Multiple sheets** — open the **Sheets** chip (top-left) to add, switch, clear or delete
   sheets. Each sheet is its own endless canvas and students automatically follow the sheet
   the teacher has open.
+- **Eraser** — removes what it passes over: strokes and outlines are cut, text and filled
+  shapes go when you cross their middle. Images are removed only by the **Super** eraser.
 - **Super eraser** — alongside the normal eraser, the **Super** tool wipes away a large area
   wherever you touch or drag, perfect for clearing space quickly on a phone.
 - **Laser pointer** — use the **Laser** tool to point at anything on the board; students see
@@ -453,3 +517,18 @@ bun run local
 backend on `http://localhost:3000`. For hot-reload UI work, keep `bun run local` running for
 the backend and start `bun run dev` (Vite on `http://localhost:5173`, proxying `/api/ws` to
 port 3000).
+
+## Working on this codebase
+
+- Read [AGENTS.md](AGENTS.md) before changing code. It covers architecture, invariants,
+  production gaps, and the required verification gate.
+- There is no test or lint/typecheck script in `package.json`. Use `bun run build`, `node
+  --check` on the non-JSX entry files, and the Playwright runbook in
+  `.kilo/skills/verify-app/SKILL.md`.
+- The external Playwright suite used during development is not part of the repo. Restart
+  the local server between fixed-room suites or use unique rooms; `test-code` uses room
+  707 and `test-background`/`test-redlaser` use `/`. Port durable tests into `tests/` or
+  `e2e/` with an isolated server/Redis per run.
+- For a read-only verification pass, use the `/verify` command or the
+  `.kilo/agent/verify-app.md` agent. Do not commit, push, or deploy without explicit
+  permission.
