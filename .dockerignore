@@ -1,0 +1,11 @@
+# Only what the image needs. Secrets (.env*) must never be sent to the build.
+*
+!package.json
+!bun.lock
+!index.html
+!vite.config.js
+!dev.js
+!api
+!server
+!src
+!public

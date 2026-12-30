@@ -1,6 +1,7 @@
 # 4. Chosen: portable, self-owned stack in Docker
 
-**Status: design only. Nothing here is implemented.**
+**Status: stage 0 is built** (today's app in one container, rooms in memory: `Dockerfile`,
+`compose.yaml`). Everything else is design only.
 
 Goals: own every piece, run all of it with Docker, move between clouds without rewriting the
 app, and show DevOps, hosting and system design skill.
@@ -65,7 +66,8 @@ src/            React app (unchanged)
 server/         room rules and protocol
   adapters/     postgres, storage, messaging, runner
   migrations/   numbered SQL
-docker/         Dockerfile, compose.yaml, Caddyfile
+Dockerfile, compose.yaml   at the root
+docker/         Caddyfile and other service config
 infra/          Terraform, one module set per cloud
 .github/        test, build, deploy, rollback
 ```
@@ -74,6 +76,7 @@ infra/          Terraform, one module set per cloud
 
 | # | Stage | Done when |
 | --- | --- | --- |
+| 0 | Today's app in Docker Compose (done) | `docker compose up` serves the app and syncs a teacher to a viewer |
 | 1 | Foundation: tables, migrations, item-level saving, Compose | `docker compose up` runs the app; a restart loses nothing; a failed save is never `ack`ed |
 | 2 | Delivery: GitHub Actions | a merge tests, builds an image and deploys; rollback is tried |
 | 3 | Production: Terraform, HTTPS, secrets, backups | a backup has been restored for real |

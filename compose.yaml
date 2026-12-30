@@ -1,0 +1,18 @@
+# Stage 0: today's app in a container, rooms kept in memory (a restart clears them).
+name: live-board
+
+services:
+  app:
+    build: .
+    image: live-board:local
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      # This machine only. Set BIND=0.0.0.0 to open it to your network, with your own TEACHER_KEY.
+      - "${BIND:-127.0.0.1}:${PORT:-3000}:3000"
+    environment:
+      TEACHER_KEY: ${TEACHER_KEY:-}
+      ONLINECOMPILER_API_KEY: ${ONLINECOMPILER_API_KEY:-}

@@ -296,6 +296,24 @@ The server and client share this per-room board model:
   protocol, so students still receive code live. For production source of truth, add a
   local mirror of the Monaco build if offline use is required.
 
+## Run with Docker
+
+Runs the current app in one container. Rooms are kept in memory, so a restart clears them.
+
+```bash
+docker compose up -d --build
+```
+
+Open `http://localhost:3000`. Stop it with:
+
+```bash
+docker compose down
+```
+
+Compose reads `TEACHER_KEY`, `ONLINECOMPILER_API_KEY`, `PORT` and `BIND` from your shell or
+`.env`. The port is open to this machine only. To reach it from a phone, set `BIND=0.0.0.0`
+and your own `TEACHER_KEY`. Secrets are passed at run time and are not copied into the image.
+
 ## Production scale and hardening
 
 The app works for classrooms today, but the current single-origin deployment is not

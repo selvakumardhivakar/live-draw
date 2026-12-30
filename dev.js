@@ -1,4 +1,4 @@
-// Local testing only. Vercel does not use this file.
+// Serves dist/ and the WebSocket endpoint, locally and in Docker. Vercel does not use this file.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
