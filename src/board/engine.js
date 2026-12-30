@@ -19,6 +19,9 @@ import {
 } from './constants.js';
 import { formatCodeText, loadCodePrefs, saveCodePrefs } from './formatters.js';
 import { analyzeCodeDiagram, buildPanel, nextPanelSpec } from './code-diagram.js';
+import { eraseAlong } from './erase.js';
+import { reconcile } from './reconcile.js';
+import { frameMessage, isHeavy } from './wire.js';
 import { backgroundSpec, inkColorFor, normalizeBackground } from './colors.js';
 
 if (typeof window !== 'undefined') window.CODE_BOILERPLATES = CODE_BOILERPLATES;
@@ -185,6 +188,7 @@ export function createBoardEngine() {
   let items = sheets[0].items;
   let draft = null;
   let rev = 0;
+  let ackRev = 0;
   let gotInit = false;
   let tool = 'pen';
   let lastShape = 'line';
@@ -345,24 +349,38 @@ export function createBoardEngine() {
     }
     return null;
   }
-  let saved = null;
-  try {
-    saved = migrateLegacy(JSON.parse(localStorage.getItem(storageKey('livenote'))));
-  } catch (e) {
-    // Ignore corrupt saved state.
+  function readBackup() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(storageKey('livenote')));
+      const board = migrateLegacy(raw);
+      if (!board) return null;
+      // Backups written before acknowledgements existed count as already synced.
+      board.ackRev = Number.isFinite(raw.ackRev) ? raw.ackRev : board.rev;
+      board.code = raw.code ? cleanCode(raw.code) : null;
+      return board;
+    } catch (e) {
+      return null;
+    }
   }
   let saveTimer = 0;
+  let backupWarned = false;
+  function writeBackup() {
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    if (isViewer) return;
+    syncActiveSheetView();
+    try {
+      localStorage.setItem(storageKey('livenote'), JSON.stringify({ sheets, cur, rev, ackRev, bg: boardBg, code: codeState }));
+    } catch (e) {
+      if (backupWarned) return;
+      backupWarned = true;
+      toast('Browser backup is full — changes made while offline may not survive a reload', true, 5200);
+    }
+  }
   function persistLocal() {
     if (isViewer) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      syncActiveSheetView();
-      try {
-        localStorage.setItem(storageKey('livenote'), JSON.stringify({ sheets, cur, rev, bg: boardBg }));
-      } catch (e) {
-        // Ignore storage failures.
-      }
-    }, 350);
+    saveTimer = setTimeout(writeBackup, 350);
   }
 
   /* ---------- camera: cam.x / cam.y is the world point at the centre of the screen ---------- */
@@ -716,6 +734,16 @@ export function createBoardEngine() {
     cx.setTransform(d, 0, 0, d, 0, 0);
     drawLasers(cx, performance.now());
     drawSelection(cx);
+    if (erasing) {
+      const c = toScreen(erasing.last.x, erasing.last.y);
+      cx.save();
+      cx.strokeStyle = backgroundSpec(boardBg).dark ? '#94a3b8' : '#64748b';
+      cx.lineWidth = 1.5;
+      cx.beginPath();
+      cx.arc(c.x, c.y, erasing.radius * s, 0, TAU);
+      cx.stroke();
+      cx.restore();
+    }
   }
   function roundRectPath(g, x1, y1, x2, y2, radius) {
     const x = Math.min(x1, x2);
@@ -957,6 +985,7 @@ export function createBoardEngine() {
     render();
   }
   function stepHistory(from, to) {
+    finishErase();
     finishText();
     if (transform) finishImageTransform();
     if (drawing) {
@@ -1794,7 +1823,7 @@ export function createBoardEngine() {
     }
     if (!any) return;
     const now = performance.now();
-    if (now - t.lastSend > 35) {
+    if (!isHeavy(items) && now - t.lastSend > 35) {
       t.lastSend = now;
       bumpRev();
       send({ t: 'items', items, rev });
@@ -1917,7 +1946,7 @@ export function createBoardEngine() {
     }
     if (!any) return;
     const now = performance.now();
-    if (now - t.lastSend > 35) {
+    if (!isHeavy(items) && now - t.lastSend > 35) {
       t.lastSend = now;
       bumpRev();
       send({ t: 'items', items, rev });
@@ -2398,6 +2427,40 @@ export function createBoardEngine() {
   let pan = null;
   let sent = 0;
   let lastSend = 0;
+  let erasing = null;
+
+  function eraseStep(w) {
+    const e = erasing;
+    const next = eraseAlong(items, e.last, w, e.radius, { superErase: e.superErase, makeId: uid, textBox });
+    e.last = w;
+    if (next) {
+      if (!e.changed) {
+        pushHistory();
+        e.changed = true;
+      }
+      setItems(next);
+      draft = null;
+      if (!isHeavy(items) && Date.now() - e.lastSend > 60) {
+        e.lastSend = Date.now();
+        bumpRev();
+        send({ t: 'items', items, rev });
+      }
+    }
+    render();
+  }
+  function finishErase() {
+    if (!erasing) return;
+    const e = erasing;
+    erasing = null;
+    if (e.changed) {
+      bumpRev();
+      send({ t: 'items', items, rev });
+      persistLocal();
+      updateSelectionBars();
+      updateSheetUI();
+    }
+    render();
+  }
 
   function startPinch() {
     const [a, b] = [...pointers.values()];
@@ -2426,6 +2489,7 @@ export function createBoardEngine() {
     pointers.set(e.pointerId, p);
 
     if (pointers.size === 2) {
+      finishErase();
       endLaser();
       if (marquee) {
         marquee = null;
@@ -2486,8 +2550,13 @@ export function createBoardEngine() {
     }
     finishText();
     const dw = drawingWidth(tool);
+    if (tool === 'eraser' || tool === 'supereraser') {
+      erasing = { pointerId: e.pointerId, last: w, radius: dw / 2, superErase: tool === 'supereraser', changed: false, lastSend: 0 };
+      eraseStep(w);
+      return;
+    }
     drawing = { id: uid(), type: tool, color: tool === 'redlaser' ? RED_LASER : color, width: dw };
-    if (['pen', 'marker', 'eraser', 'supereraser', 'redlaser'].includes(tool)) drawing.pts = [w.x, w.y];
+    if (['pen', 'marker', 'redlaser'].includes(tool)) drawing.pts = [w.x, w.y];
     else Object.assign(drawing, { x1: w.x, y1: w.y, x2: w.x, y2: w.y });
     draft = drawing;
     sent = drawing.pts ? drawing.pts.length : 0;
@@ -2562,6 +2631,10 @@ export function createBoardEngine() {
       render();
       return;
     }
+    if (erasing && erasing.pointerId === e.pointerId) {
+      eraseStep(toWorld(p.x, p.y));
+      return;
+    }
     if (!drawing) return;
     const w = toWorld(p.x, p.y);
     if (drawing.pts) drawing.pts.push(Math.round(w.x * 10) / 10, Math.round(w.y * 10) / 10);
@@ -2575,6 +2648,7 @@ export function createBoardEngine() {
   function pointerUp(e) {
     if (!pointers.delete(e.pointerId)) return;
     if (laserStroke && laserStroke.pointerId === e.pointerId) endLaser();
+    if (erasing && erasing.pointerId === e.pointerId) finishErase();
     if (marquee && marquee.pointerId === e.pointerId) finishMarquee();
     if (transform && transform.pointerId === e.pointerId) finishImageTransform();
     if (pointers.size < 2) pinch = null;
@@ -2611,6 +2685,7 @@ export function createBoardEngine() {
     else publish({ popover: name });
   }
   function setTool(t) {
+    finishErase();
     finishText();
     if (marquee) {
       marquee = null;
@@ -2981,6 +3056,7 @@ export function createBoardEngine() {
   }
   function applyCodeState(raw) {
     codeState = cleanCode(raw);
+    codeSignature = codeSignatureNow();
     syncCodeModels();
     renderCodeLang();
     renderCodePanel();
@@ -3444,6 +3520,7 @@ export function createBoardEngine() {
     return sheetHistories.get(id) || { undo: [], redo: [] };
   }
   function stopDraftForSheetChange() {
+    finishErase();
     finishText();
     clearSelection();
     endLaser();
@@ -3698,7 +3775,7 @@ export function createBoardEngine() {
     let maxSide = 1600;
     let quality = 0.86;
     let last = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 10; attempt++) {
       const k = Math.min(1, maxSide / Math.max(nw, nh));
       const cw = Math.max(1, Math.round(nw * k));
       const ch = Math.max(1, Math.round(nh * k));
@@ -4012,8 +4089,31 @@ export function createBoardEngine() {
   let ws = null;
   let reconnectTimer = 0;
 
+  let codeSignature = '';
+  const codeSignatureNow = () =>
+    JSON.stringify([codeState.open, codeState.lang, codeState.docs, CODE_LANGS.map((l) => codeState.io?.[l]?.stdin || '')]);
+  let tooLargeWarned = false;
   function send(msg) {
-    if (!isViewer && ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+    if (isViewer) return;
+    // Code edits advance the revision too, so ones made offline are not treated as synced.
+    if (msg.t === 'code' || msg.t === 'code-lang' || msg.t === 'code-open' || msg.t === 'code-stdin') {
+      const next = codeSignatureNow();
+      if (next !== codeSignature) {
+        codeSignature = next;
+        bumpRev();
+        persistLocal();
+      }
+      msg = { ...msg, rev };
+    }
+    if (!ws || ws.readyState !== 1) return;
+    const frames = frameMessage(msg);
+    if (!frames) {
+      if (!tooLargeWarned) toast('This board is too large to sync — remove some images', true, 5200);
+      tooLargeWarned = true;
+      return;
+    }
+    tooLargeWarned = false;
+    for (const frame of frames) ws.send(frame);
   }
   function updateStatus() {
     publish();
@@ -4026,6 +4126,7 @@ export function createBoardEngine() {
       endLaser();
       clearSelection();
       drawing = null;
+      erasing = null;
       draft = null;
       pinch = null;
       pan = null;
@@ -4072,6 +4173,7 @@ export function createBoardEngine() {
     if (v) active.view = v;
     setItems(active.items);
     rev = Number.isFinite(Number(m.rev)) ? Number(m.rev) : 0;
+    ackRev = rev;
     boardBg = normalizeBackground(m.bg);
     draft = null;
     selectedId = null;
@@ -4161,6 +4263,15 @@ export function createBoardEngine() {
       case 'code-run-reject':
         receiveCode(m);
         break;
+      case 'ack': {
+        const n = Number(m.rev);
+        if (!isViewer && Number.isFinite(n)) {
+          ackRev = n;
+          rev = Math.max(rev, n);
+          persistLocal();
+        }
+        break;
+      }
       case 'count':
         watching = Math.max(0, Number(m.n) || 0);
         updateStatus();
@@ -4168,6 +4279,8 @@ export function createBoardEngine() {
       case 'role': {
         if (m.teacher) {
           const resume = wasTeacher;
+          // Read before anything can overwrite it: this is what was drawn but maybe never sent.
+          const local = resume ? { sheets, cur, rev, ackRev, bg: boardBg, code: codeState } : readBackup();
           wasTeacher = true;
           setRole(true);
           clearTeachParam();
@@ -4179,54 +4292,51 @@ export function createBoardEngine() {
           }
           gotInit = true;
           setCodeRunning(m.running);
-          if (!resume) {
-            const useSaved = !!(
-              m.empty &&
-              saved &&
-              Array.isArray(saved.sheets) &&
-              saved.sheets.some((s) => Array.isArray(s.items) && s.items.length)
-            );
-            if (useSaved) {
-              adoptBoard({
-                sheets: JSON.parse(JSON.stringify(saved.sheets)),
-                cur: saved.cur,
-                rev: Math.max(0, Number(saved.rev) || 0),
-                bg: saved.bg,
-              });
-              applyCodeState(m.code);
-              const v = validCam(activeSheet().view);
-              cam = v ? rawCam(v) : { x: 0, y: 0, s: 1 };
-              if (!v) fitToContent({ local: true });
-              sendInit();
-              queueView(true);
-              toast('Restored your saved board');
-            } else {
+          const server = {
+            sheets: Array.isArray(m.sheets) ? m.sheets : [],
+            cur: m.cur,
+            bg: m.bg,
+            rev: Number(m.rev) || 0,
+            empty: !!m.empty,
+            code: cleanCode(m.code),
+          };
+          const outcome = reconcile(local, server, uid);
+          const showCamera = () => {
+            const v = validCam(activeSheet().view);
+            if (v) cam = rawCam(v);
+            else if (items.length) fitToContent({ local: true });
+            else cam = { x: 0, y: 0, s: 1 };
+          };
+          if (outcome.action === 'server') {
+            // A reconnect with nothing new on either side keeps the board and its undo history.
+            if (!resume || server.rev !== rev) {
               adoptBoard(m);
               applyCodeState(m.code);
-              const v = validCam(m.view);
-              if (v) cam = rawCam(v);
-              else if (items.length) fitToContent({ local: true });
-              else cam = { x: 0, y: 0, s: 1 };
-              if (m.empty || !v) {
+              showCamera();
+              if (!resume && (m.empty || !validCam(m.view))) {
                 sendInit();
                 queueView(true);
               }
+            } else {
+              ackRev = rev;
+              queueView(true);
             }
           } else {
-            const serverRev = Number(m.rev) || 0;
-            if (rev > serverRev) {
-              sendInit();
-              queueView(true);
-            } else if (rev < serverRev) {
-              adoptBoard(m);
-              const v = validCam(m.view);
-              if (v) cam = rawCam(v);
-              else if (items.length) fitToContent({ local: true });
-              else cam = { x: 0, y: 0, s: 1 };
+            const state = outcome.state;
+            if (resume && outcome.action === 'local') {
+              rev = state.rev;
+              applyCodeState(state.code);
             } else {
-              sendInit();
-              queueView(true);
+              adoptBoard(state);
+              applyCodeState(state.code);
+              showCamera();
             }
+            // Not confirmed until the server acknowledges it.
+            ackRev = server.rev;
+            sendInit();
+            queueView(true);
+            if (outcome.action === 'merge') toast('Unsent work was kept in "recovered" sheets', true, 5200);
+            else if (!resume) toast('Restored your unsent changes');
           }
           gotInit = true;
           persistLocal();
@@ -4628,6 +4738,9 @@ export function createBoardEngine() {
       if (!document.hidden) keepAwake();
     }, { signal });
     window.addEventListener('keydown', onKeyDown, { signal });
+    window.addEventListener('pagehide', () => {
+      if (saveTimer) writeBackup();
+    }, { signal });
 
     const codeFallback = $('codeFallback');
     if (codeFallback) {

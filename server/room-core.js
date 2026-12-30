@@ -6,6 +6,7 @@ import {
   CODE_RUN_TIMEOUT_SEC,
   CODE_STDIN_MAX,
   SAVE_TYPES,
+  STAGE_MAX,
   activeSheet,
   apply,
   cleanBackground,
@@ -14,6 +15,7 @@ import {
   outgoing,
   publicSheets,
   recordRunResult,
+  resolveStaged,
 } from './protocol.js';
 import { runOnlineCompiler } from './runner/onlinecompiler.js';
 import { createStore } from './store.js';
@@ -243,6 +245,7 @@ export function createRoomCore({
         return client.send({ t: 'role', teacher: false, reason: 'Wrong password' });
       }
       client.teacher = randomUUID();
+      client.stage = null;
       await store.publish(client.room, { takeover: client.teacher });
       const cancelled = cancelActiveRun(client.room);
       if (cancelled) await store.publish(client.room, { msg: cancelled });
@@ -266,6 +269,19 @@ export function createRoomCore({
     }
 
     if (!client.teacher) return; // students can only watch
+    if (m.t === 'stage') {
+      if (!Array.isArray(m.items)) return;
+      client.stage = client.stage || { items: [], size: 0 };
+      client.stage.size += data.length;
+      if (client.stage.size <= STAGE_MAX + 1_000_000) client.stage.items.push(...m.items);
+      return;
+    }
+    const stage = client.stage;
+    client.stage = null;
+    if (stage) {
+      m = resolveStaged(m, stage.items);
+      if (!m) return;
+    }
     if (m.t === 'leave') {
       const cancelled = cancelActiveRun(client.room, client.teacher);
       client.teacher = null;
@@ -291,6 +307,7 @@ export function createRoomCore({
     const out = outgoing(client.board, m);
     if (client.board && SAVE_TYPES.has(m.t)) await store.saveBoard(client.room, client.board);
     if (out) await store.publish(client.room, { msg: out });
+    if (SAVE_TYPES.has(m.t) && m.t !== 'view') client.send({ t: 'ack', rev: client.board.rev });
   }
 
   function addClient(client) {

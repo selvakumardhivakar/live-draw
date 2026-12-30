@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "local": "node dev.js",
-    "start": "node dev.js"
+    "start": "node dev.js",
+    "test": "node --test"
   },
   "dependencies": {
     "react": "^19.3.1",

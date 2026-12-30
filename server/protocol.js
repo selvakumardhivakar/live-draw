@@ -46,6 +46,7 @@ export const ALLOWED = new Set([
   'background',
 ]);
 export const CODE_LANGS = ['cpp', 'java', 'python'];
+export const STAGE_MAX = 64_000_000;
 export const CODE_MAX = 200000;
 export const CODE_RUN_MAX = 100000;
 export const CODE_STDIN_MAX = 16384;
@@ -247,6 +248,22 @@ export const nextRev = (sent, cur) => (Number.isFinite(Number(sent))
   ? Math.max(Math.floor(Number(sent)), (cur || 0) + 1)
   : (cur || 0) + 1);
 
+/* Fills a large message's `{ staged: n }` placeholders with the items sent ahead of it.
+   Returns null if any is missing, so a partial board is never applied. */
+export function resolveStaged(m, stage) {
+  let missing = false;
+  const take = (list) => list.map((ref) => {
+    const item = stage[ref?.staged];
+    if (!item) missing = true;
+    return item;
+  });
+  const out = { ...m };
+  if (Array.isArray(m.items)) out.items = take(m.items);
+  if (Array.isArray(m.sheets)) out.sheets = m.sheets.map((s) => ({ ...s, items: take(s?.items || []) }));
+  if (Array.isArray(m.sheet?.items)) out.sheet = { ...m.sheet, items: take(m.sheet.items) };
+  return missing ? null : out;
+}
+
 export function apply(board, m) {
   if (m.t === 'init') {
     let sheets = Array.isArray(m.sheets) ? m.sheets.map(cleanSheet).filter(Boolean) : [];
@@ -371,21 +388,25 @@ export function apply(board, m) {
   } else if (m.t === 'code-open') {
     b.code = cleanCode(b.code);
     b.code.open = !!m.open;
+    b.rev = nextRev(m.rev, b.rev);
   } else if (m.t === 'code-lang') {
     if (CODE_LANGS.includes(m.lang)) {
       b.code = cleanCode(b.code);
       b.code.lang = m.lang;
+      b.rev = nextRev(m.rev, b.rev);
     }
   } else if (m.t === 'code') {
     if (CODE_LANGS.includes(m.lang) && typeof m.text === 'string') {
       b.code = cleanCode(b.code);
       b.code.lang = m.lang;
       b.code.docs[m.lang] = m.text.slice(0, CODE_MAX);
+      b.rev = nextRev(m.rev, b.rev);
     }
   } else if (m.t === 'code-stdin') {
     if (CODE_LANGS.includes(m.lang) && typeof m.text === 'string') {
       b.code = cleanCode(b.code);
       b.code.io[m.lang].stdin = m.text.slice(0, CODE_STDIN_MAX);
+      b.rev = nextRev(m.rev, b.rev);
     }
   }
   return b;
